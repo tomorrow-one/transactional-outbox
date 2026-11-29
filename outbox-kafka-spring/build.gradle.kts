@@ -1,7 +1,6 @@
 // the version is set in parent/root build.gradle.kts
 
 dependencies {
-    api(project(":outbox-metrics-api"))
     val springVersion = "7.0.10"
     val kafkaVersion = "4.4.0"
     val log4jVersion = "2.26.1"
@@ -16,9 +15,12 @@ dependencies {
     "protobufSupportImplementation"("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
     implementation("org.slf4j:slf4j-api:$slf4jVersion")
     implementation("jakarta.annotation:jakarta.annotation-api:3.0.0")
-    implementation(project(":commons"))
+    api(project(":commons"))
     implementation(platform("io.micrometer:micrometer-tracing-bom:1.7.2"))
     compileOnly("io.micrometer:micrometer-tracing")
+    implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
+    compileOnly("io.micrometer:micrometer-core")
+    testImplementation("io.micrometer:micrometer-core")
 
     // testing
     testImplementation(testFixtures(project(":commons")))

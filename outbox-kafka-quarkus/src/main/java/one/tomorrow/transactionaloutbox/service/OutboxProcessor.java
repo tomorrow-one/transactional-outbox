@@ -22,6 +22,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import lombok.Getter;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSampler;
 import one.tomorrow.transactionaloutbox.commons.Longs;
 import one.tomorrow.transactionaloutbox.config.TransactionalOutboxConfig;
 import one.tomorrow.transactionaloutbox.model.OutboxRecord;
@@ -37,7 +39,9 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 
@@ -68,8 +72,8 @@ public class OutboxProcessor {
     private final Duration processingInterval;
     private final byte[] eventSource;
     private final TracingService tracingService;
-    private final OutboxMetrics metrics;
-    private final OutboxMetrics.Registration metricsRegistration;
+    private final OutboxMetrics.ProcessorMetrics metrics;
+    private final BacklogSampler backlogSampler;
     private MessagePublisher publisher;
 
     /**
@@ -118,20 +122,18 @@ public class OutboxProcessor {
     }
 
     @Inject
-    public OutboxProcessor(TransactionalOutboxConfig config, OutboxRepository repository,
-            MessagePublisherFactory publisherFactory, OutboxLockService lockService,
-            TracingService tracingService, jakarta.enterprise.inject.Instance<OutboxMetrics> metrics) {
-        this(config, repository, publisherFactory, lockService, tracingService,
-                metrics.isUnsatisfied() ? OutboxMetrics.NOOP : metrics.get());
-    }
-
     public OutboxProcessor(
             TransactionalOutboxConfig config,
             OutboxRepository repository,
             MessagePublisherFactory publisherFactory,
             OutboxLockService lockService,
             TracingService tracingService, OutboxMetrics metrics) {
-        this.metrics = OutboxMetrics.safe(metrics);
+        this.metrics = OutboxMetrics.bindSafely(metrics, config.eventSource());
+        BacklogSettings backlogSettings = config.metrics().flatMap(TransactionalOutboxConfig.MetricsConfig::backlog)
+                .flatMap(backlog -> backlog.interval().map(interval -> new BacklogSettings(interval, backlog.countLimit())))
+                .orElse(null);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
         if (config.enabled())
             logger.info("Starting outbox processor with lockOwnerId {}, source {}, processing interval {} ms" +
                         " and publisher factory {}", config.lockOwnerId(), config.eventSource(), config.processingInterval().toMillis(), publisherFactory);
@@ -153,15 +155,16 @@ public class OutboxProcessor {
             cleanupExecutor = config.cleanup()
                     .map(cleanup -> setupCleanupSchedule(repository, cleanup))
                     .orElse(null);
+            // Must stay the last statement: it starts lock acquisition and, through setActive(),
+            // backlog sampling on another thread. Both must only begin once every field above is
+            // assigned. A container @PostConstruct hook would not do instead, since callers may
+            // construct this processor directly, without a CDI or Spring context.
             tryLockAcquisition(false);
         } else {
             this.publisher = null;
             scheduledExecutor = null;
             cleanupExecutor = null;
         }
-        metricsRegistration = enabled ? this.metrics.monitor(
-                () -> CompletableFuture.completedFuture(repository.getPendingMetrics()), this::isActive)
-                : OutboxMetrics.NOOP_REGISTRATION;
     }
 
     private ScheduledExecutorService setupCleanupSchedule(OutboxRepository repository, TransactionalOutboxConfig.CleanupConfig cleanupConfig) {
@@ -191,9 +194,12 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public void close() {
-        metricsRegistration.close();
+    public synchronized void close() {
+        if (closed) return;
         closed = true;
+        boolean wasActive = active;
+        setActive(false);
+        backlogSampler.close();
         if (enabled) {
             logger.info("Stopping OutboxProcessor.");
             if (schedule != null)
@@ -206,7 +212,7 @@ public class OutboxProcessor {
                 cleanupExecutor.shutdownNow();
 
             publisher.close();
-            if (active)
+            if (wasActive)
                 lockService.releaseLock(lockOwnerId);
         }
     }
@@ -216,10 +222,18 @@ public class OutboxProcessor {
     }
 
     private void tryLockAcquisition(boolean processDirectlyIfLocked) {
+        if (closed) return;
         try {
             boolean originalActive = active;
             logger.debug("{} trying to acquire outbox lock", lockOwnerId);
-            active = lockService.acquireOrRefreshLock(lockOwnerId);
+            boolean acquired = lockService.acquireOrRefreshLock(lockOwnerId);
+            synchronized (this) {
+                if (closed) {
+                    if (acquired) lockService.releaseLock(lockOwnerId);
+                    return;
+                }
+                setActive(acquired);
+            }
             lastLockAcquisitionAttempt = now();
             if (active) {
                 if (originalActive)
@@ -235,6 +249,7 @@ public class OutboxProcessor {
             else
                 scheduleTryLockAcquisition();
         } catch (Exception e) {
+            setActive(false);
             if (closed) {
                 logger.debug("After closed, failed to acquire outbox lock: {}", e.toString());
             } else {
@@ -244,7 +259,13 @@ public class OutboxProcessor {
         }
     }
 
+    private synchronized void setActive(boolean value) {
+        active = value && !closed;
+        backlogSampler.activeChanged(active);
+    }
+
     private void processOutboxWithLock() {
+        if (closed) return;
         if (!active)
             throw new IllegalStateException("processOutbox must only be run when in active state");
 
@@ -258,7 +279,7 @@ public class OutboxProcessor {
             scheduleProcessing();
         } else if (!closed) {
             logger.info("Lock was lost, changing to inactive, now trying to acquire lock in {} ms", lockService.getLockTimeout().toMillis());
-            active = false;
+            setActive(false);
             scheduleTryLockAcquisition();
         }
 
@@ -289,50 +310,57 @@ public class OutboxProcessor {
 
     void processOutbox() {
         logger.debug("Processing outbox");
-        repository.getUnprocessedRecords(BATCH_SIZE)
-                .stream()
-                .map(outboxRecord -> {
-                    TraceOutboxRecordProcessingResult tracingResult =
-                            tracingService.traceOutboxRecordProcessing(outboxRecord);
-                    OutboxMetrics.Attempt attempt = metrics.startPublish();
-                    Future<?> futureResult;
-                    try {
-                        futureResult = publisher.publish(
-                                outboxRecord.getId(),
-                                outboxRecord.getTopic(),
-                                outboxRecord.getKey(),
-                                outboxRecord.getValue(),
-                                getHeaders(outboxRecord, tracingResult));
-                    } catch (RuntimeException e) {
-                        attempt.complete(false);
-                        throw e;
-                    }
-                    return Tuple4.of(outboxRecord, tracingResult, futureResult, attempt);
-                })
-                // collect to List (so that map is completed for all items before awaiting futures),
-                // to use producer internal batching
-                .toList()
-                .forEach(tuple -> {
-                    OutboxRecord outboxRecord = tuple.getItem1();
-                    TraceOutboxRecordProcessingResult tracingResult = tuple.getItem2();
-                    Future<?> result = tuple.getItem3();
-                    try {
-                        try {
-                            await(result);
-                            tuple.getItem4().complete(true);
-                        } catch (RuntimeException e) {
-                            tuple.getItem4().complete(false);
-                            throw e;
-                        }
-                        logger.info("Sent record to kafka: {}", outboxRecord);
-                        outboxRecord.setProcessed(now());
-                        repository.update(outboxRecord);
-                        tracingResult.publishCompleted();
-                    } catch (RuntimeException e) {
-                        logger.warn("Failed to publish {}", outboxRecord, e);
-                        tracingResult.publishFailed(e);
-                    }
-                });
+        // Dispatch every record first (so that publish is called for all items before awaiting any
+        // future), to use producer internal batching. A record whose publish() throws synchronously
+        // stops dispatching (the producer may be broken), but every record already dispatched before
+        // it keeps its place below, so its attempt still gets completed and, on success, is still
+        // marked processed.
+        List<Tuple4<OutboxRecord, TraceOutboxRecordProcessingResult, Future<?>, OutboxMetrics.Attempt>> dispatched =
+                new ArrayList<>();
+        RuntimeException publishFailure = null;
+        for (OutboxRecord outboxRecord : repository.getUnprocessedRecords(BATCH_SIZE)) {
+            TraceOutboxRecordProcessingResult tracingResult =
+                    tracingService.traceOutboxRecordProcessing(outboxRecord);
+            OutboxMetrics.Attempt attempt = metrics.startPublish();
+            try {
+                Future<?> futureResult = publisher.publish(
+                        outboxRecord.getId(),
+                        outboxRecord.getTopic(),
+                        outboxRecord.getKey(),
+                        outboxRecord.getValue(),
+                        getHeaders(outboxRecord, tracingResult));
+                dispatched.add(Tuple4.of(outboxRecord, tracingResult, futureResult, attempt));
+            } catch (RuntimeException e) {
+                attempt.complete(false);
+                publishFailure = e;
+                break;
+            }
+        }
+        dispatched.forEach(tuple -> {
+            OutboxRecord outboxRecord = tuple.getItem1();
+            TraceOutboxRecordProcessingResult tracingResult = tuple.getItem2();
+            Future<?> result = tuple.getItem3();
+            try {
+                try {
+                    await(result);
+                    tuple.getItem4().complete(true);
+                } catch (RuntimeException e) {
+                    tuple.getItem4().complete(false);
+                    throw e;
+                }
+                logger.info("Sent record to kafka: {}", outboxRecord);
+                outboxRecord.setProcessed(now());
+                repository.update(outboxRecord);
+                tracingResult.publishCompleted();
+            } catch (RuntimeException e) {
+                logger.warn("Failed to publish {}", outboxRecord, e);
+                tracingResult.publishFailed(e);
+            }
+        });
+        // Surface the synchronous publish failure only after every already-dispatched record has
+        // been awaited and completed above, so the caller can still react to it (e.g. recreate the
+        // producer) without that reaction discarding in-flight work.
+        if (publishFailure != null) throw publishFailure;
     }
 
     private Map<String, byte[]> getHeaders(

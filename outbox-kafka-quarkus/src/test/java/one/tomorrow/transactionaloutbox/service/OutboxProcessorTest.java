@@ -57,8 +57,13 @@ class OutboxProcessorTest {
     private final AtomicInteger failedPublishes = new AtomicInteger();
     private final one.tomorrow.transactionaloutbox.metrics.OutboxMetrics metrics =
             new one.tomorrow.transactionaloutbox.metrics.OutboxMetrics() {
-                public Attempt startPublish() {
-                    return success -> (success ? successfulPublishes : failedPublishes).incrementAndGet();
+                public ProcessorMetrics bind(String source) {
+                    return new ProcessorMetrics() {
+                        public boolean enabled() { return true; }
+                        public Attempt startPublish() {
+                            return success -> (success ? successfulPublishes : failedPublishes).incrementAndGet();
+                        }
+                    };
                 }
             };
     private OutboxProcessor processor;
@@ -138,6 +143,29 @@ class OutboxProcessorTest {
 
         verify(record2).setProcessed(any());
         verify(repository).update(record2);
+        assertEquals(1, successfulPublishes.get());
+        assertEquals(1, failedPublishes.get());
+    }
+
+    /* record1's publish() succeeds and is already in flight when record2's publish() throws
+     * synchronously. record1's attempt must still be completed and its record still marked
+     * processed, even though record2 aborted the batch. */
+    @Test
+    void processOutboxCompletesAlreadyDispatchedAttemptsWhenALaterPublishThrowsSynchronously() throws Exception {
+        when(repository.getUnprocessedRecords(anyInt())).thenReturn(records);
+
+        when(publisher.publish(any(), any(), eq(key1), any(), any())).thenAnswer(inv -> future1);
+        when(future1.get()).thenReturn(null);
+
+        when(publisher.publish(any(), any(), eq(key2), any(), any()))
+                .thenThrow(new RuntimeException("broker rejected record"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, processor::processOutbox);
+
+        verify(record1).setProcessed(any());
+        verify(repository).update(record1);
+        verify(record2, never()).setProcessed(any());
+
         assertEquals(1, successfulPublishes.get());
         assertEquals(1, failedPublishes.get());
     }

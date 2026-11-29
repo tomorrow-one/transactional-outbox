@@ -70,6 +70,20 @@ public interface TransactionalOutboxConfig {
      */
     Optional<CleanupConfig> cleanup();
 
+    Optional<MetricsConfig> metrics();
+
+    interface MetricsConfig {
+        Optional<BacklogConfig> backlog();
+    }
+
+    interface BacklogConfig {
+        /** Backlog queries are disabled unless an interval is configured. */
+        Optional<Duration> interval();
+        /** A sample at this limit means at least this many pending records. */
+        @WithDefault("10000")
+        int countLimit();
+    }
+
     /**
      * Configuration for cleanup settings.
      */

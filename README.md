@@ -360,18 +360,16 @@ You might also want to check the [Spring Boot docs for tracing](https://javadoc.
 
 ### Metrics (optional)
 
-Metrics work with both PostgreSQL and MySQL; no schema migration is required.
-Add `one.tomorrow.transactional-outbox:outbox-metrics-micrometer:1.0.0-SNAPSHOT`
-to your application and supply an `OutboxMetrics` instance to enable them.
-The small `outbox-metrics-api` dependency contains no Spring, Quarkus or Micrometer dependencies.
-Existing processor constructors continue to use a no-op implementation: no metrics polling or
-Micrometer runtime dependency is added unless explicitly configured.
+Metrics work with PostgreSQL and MySQL without a schema migration. The `OutboxMetrics`
+SPI lives in `commons`. Each framework module includes an optional Micrometer adapter,
+following its tracing integration. No separate metrics artifact is needed. Micrometer is
+an optional compile-time dependency; the application supplies its registry and exporter.
 
 | Meter | Meaning |
 |-------|---------|
-| `outbox.pending` | Total unprocessed records, sampled from the database |
-| `outbox.oldest.pending.age` | Age in seconds of the earliest `created` timestamp among unprocessed records; zero for an empty outbox |
-| `outbox.processor.active` | 1 if this processor holds the processing lock, otherwise 0 |
+| `outbox.pending` | Unprocessed records up to the configured count limit; a value at the limit means at least that many records |
+| `outbox.oldest.pending.age` | Age in seconds of the first unprocessed record in ID order; zero for an empty outbox |
+| `outbox.processor.active` | 1 if this processor believes it holds the processing lock, otherwise 0 |
 | `outbox.publish.duration` | Timer with `outcome=success` or `outcome=failure`; its count is the number of publishing attempts |
 | `outbox.publish.failures` | Number of failed publishing attempts |
 
@@ -380,64 +378,77 @@ Publishing success means that Kafka acknowledged the send. It does not mean the 
 attempt and is counted again. Quarkus measures until the processor observes the publisher's
 future completion, which can include time awaiting earlier records in the batch.
 
-Create one metrics instance per processor. Use stable tags that uniquely identify the processor
-within a registry; do not use event IDs or message keys as tags. When aggregating multiple replicas,
-the pending count describes the same shared table and should not be summed across replicas.
+The processor derives the `source` tag from `eventSource`. Use a distinct event source for each
+independent processor sharing a registry. Tags do not include event IDs or message keys.
+
+For Spring JDBC and Spring Reactive, inject `OutboxMetrics` into your processor bean factory,
+just as you inject `TracingService`. Component scanning selects the Micrometer adapter when
+Micrometer is on the classpath. Without a `MeterRegistry`, the adapter uses no-op instrumentation.
+Existing constructors without `OutboxMetrics` retain their no-op behavior. Passing the injected
+metrics bean enables publish timers and the active gauge without database polling.
+
+Backlog sampling is opt-in. Pass `BacklogSettings` to enable it. The default count limit is
+10,000; the two-argument constructor accepts a custom positive limit.
 
 ```java
-import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Tags;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
-import one.tomorrow.transactionaloutbox.metrics.MicrometerOutboxMetrics;
 
-@Bean
-OutboxMetrics outboxMetrics(MeterRegistry registry) {
-    return new MicrometerOutboxMetrics(registry,
-            Tags.of("source", "my-service"), Duration.ofSeconds(10));
-}
-```
-
-For Spring JDBC, pass this bean as the last argument of the new constructor:
-
-```java
+// Spring JDBC processor bean factory
 return new OutboxProcessor(repository, producerFactory, processingInterval,
         outboxLockTimeout, lockOwnerId, eventSource, cleanupSettings,
-        tracingService, beanFactory, outboxMetrics);
+        tracingService, beanFactory, outboxMetrics,
+        new BacklogSettings(Duration.ofSeconds(10)));
 ```
 
-For Spring Reactive, use the constructor with an explicit batch size and metrics:
-
 ```java
+// Spring Reactive processor bean factory
 return new OutboxProcessor(repository, lockService, producerFactory, processingInterval,
         outboxLockTimeout, lockOwnerId, eventSource, 100, cleanupSettings,
-        tracingService, outboxMetrics);
+        tracingService, outboxMetrics, new BacklogSettings(Duration.ofSeconds(10)));
 ```
 
-For Quarkus, provide a CDI producer; the extension uses the bean automatically and falls back
-to no-op when there is none. Supply exactly one unqualified `OutboxMetrics` bean.
-Use your application's configured `MeterRegistry` (for example, from a Quarkus Micrometer extension).
+For Quarkus, the extension registers the Micrometer producer when the Micrometer capability
+is present. Otherwise it supplies a default no-op bean. No application CDI producer is required.
+Publish timers and the active gauge are enabled automatically with Micrometer. To enable backlog
+sampling, configure:
 
-```java
-@jakarta.enterprise.context.ApplicationScoped
-public class OutboxMetricsConfiguration {
-    @jakarta.enterprise.inject.Produces
-    @jakarta.inject.Singleton
-    OutboxMetrics outboxMetrics(MeterRegistry registry) {
-        return new MicrometerOutboxMetrics(registry,
-                Tags.of("source", "my-service"), Duration.ofSeconds(10));
-    }
-}
+```properties
+one.tomorrow.transactional-outbox.metrics.backlog.interval=PT10S
+one.tomorrow.transactional-outbox.metrics.backlog.count-limit=10000
 ```
 
-Backlog sampling uses a separate daemon thread and at most one query in flight per metrics
-instance. Reactive queries remain asynchronous. Configure database/driver query timeouts in
-your application; a stuck query is not replaced with overlapping queries. Failed, unavailable,
-or stale samples (older than twice the sampling interval) are reported as `NaN`, not zero.
-Scraping gauges does not query the database. Processor shutdown stops sampling and removes its
-gauges; counters and timers remain in the registry as cumulative history.
-Metric callback exceptions are isolated from publishing. Existing tracing remains independent.
-The module records into the provided registry; exposing a Prometheus endpoint or configuring
-another exporter remains the application's responsibility.
+Only the active lock holder samples the backlog. It registers backlog gauges on lock acquisition
+and removes them when it observes lock loss. Inactive replicas expose no backlog series, so they
+do not introduce `NaN` into aggregations. The active processor reports `NaN` until its first sample
+or after a failed query. An empty outbox reports zero. Each sample uses a bounded count and an
+indexed lookup of the first pending ID. The age follows processing order, which may differ from
+the minimum creation timestamp if timestamps and IDs are out of order.
+
+Backlog sampling runs on a separate daemon thread with at most one query in flight per processor,
+including across lock handovers. Reactive queries remain asynchronous. Configure database/driver
+query timeouts; a stuck query is not replaced with overlapping queries. Scraping gauges does not
+query the database. Shutdown stops sampling and removes the processor's gauges. Counters and
+timers remain as cumulative history. Metric callback exceptions are isolated from publishing.
+
+For Prometheus, aggregate replicas of the **same outbox** with `max` for backlog and age:
+
+```promql
+max by (job, source) (outbox_pending)
+max by (job, source) (outbox_oldest_pending_age_seconds)
+sum by (job, source) (outbox_processor_active)
+```
+
+During handover, the old holder may continue reporting until its next lock refresh. `max` avoids
+double-counting during that overlap. Summing ages is not meaningful. There can also be short gaps
+with no backlog series. Use an alert's `for:` duration to tolerate handover gaps; use
+`absent(outbox_pending{job="my-service", source="my-source"})` to detect a missing series where
+backlog sampling is enabled. Group by any additional labels needed to separate independent outboxes.
+
+The active sum should be 1 for an enabled outbox. A sustained value of 0 means no replica believes
+it holds the lock; a value above 1 means multiple replicas do. Use `for:` on these alerts as well.
+Exposing the registry through a Prometheus endpoint or another exporter remains the application's
+responsibility.
 
 ### How-To re-publish a message
 
@@ -491,7 +502,7 @@ public class Cleaner {
 ## How-To Release
 
 To release a new version follow this step
-1. In your PR with the functional change, bump the version of `outbox-metrics-api`, `outbox-metrics-micrometer`, `commons`, `outbox-kafka-spring`, `outbox-kafka-spring-reactive` or `outbox-kafka-quarkus` in the root `build.gradle.kts` to a non-`SNAPSHOT` version.
+1. In your PR with the functional change, bump the version of `commons`, `outbox-kafka-spring`, `outbox-kafka-spring-reactive` or `outbox-kafka-quarkus` in the root `build.gradle.kts` to a non-`SNAPSHOT` version.
    * Try to follow semantic versioning, i.e. bump the major version for binary incompatible changes, the minor version for compatible changes with improvements/new features, and the patch version for bugfixes or non-functional changes like refactorings.
 2. Merge your PR - the related pipeline will publish the new version(s) to Sonatype's staging repo (SNAPSHOTs are published to Maven Central Snapshots repository (and are kept for 90 days)).
 3. To publish a release, follow https://central.sonatype.com/publishing/deployments

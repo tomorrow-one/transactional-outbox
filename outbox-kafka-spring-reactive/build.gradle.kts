@@ -6,7 +6,6 @@ tasks.withType<JavaCompile> {
 }
 
 dependencies {
-    api(project(":outbox-metrics-api"))
     val springVersion = "7.0.10"
     val kafkaVersion = "4.4.0"
     val testcontainersVersion = "2.0.5"
@@ -31,9 +30,12 @@ dependencies {
     implementation("tools.jackson.core:jackson-databind:3.1.8")
     implementation("org.slf4j:slf4j-api:2.0.20")
     implementation("jakarta.annotation:jakarta.annotation-api:3.0.0")
-    implementation(project(":commons"))
+    api(project(":commons"))
     implementation(platform("io.micrometer:micrometer-tracing-bom:1.7.2"))
     compileOnly("io.micrometer:micrometer-tracing")
+    implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
+    compileOnly("io.micrometer:micrometer-core")
+    testImplementation("io.micrometer:micrometer-core")
 
     testImplementation("org.mockito:mockito-core:5.23.0")
 

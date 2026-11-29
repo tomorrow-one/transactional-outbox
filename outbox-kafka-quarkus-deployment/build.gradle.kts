@@ -15,6 +15,7 @@ dependencies {
     implementation("io.quarkus:quarkus-datasource-deployment")
 
     // testing
+    testImplementation("io.quarkus:quarkus-micrometer")
     testImplementation("io.quarkus:quarkus-junit5-internal")
     testImplementation("io.quarkus:quarkus-hibernate-orm")
     testImplementation("io.quarkus:quarkus-jdbc-postgresql")

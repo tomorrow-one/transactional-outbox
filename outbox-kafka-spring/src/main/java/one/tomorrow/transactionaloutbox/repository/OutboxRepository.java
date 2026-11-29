@@ -92,11 +92,12 @@ public class OutboxRepository {
         return jdbcTemplate.query("select * from outbox_kafka where processed is null order by id asc limit " + limit, ROW_MAPPER);
     }
 
-    public OutboxMetrics.Pending getPendingMetrics() {
+    public OutboxMetrics.Pending getPendingMetrics(int countLimit) {
+        if (countLimit < 1) throw new IllegalArgumentException("Count limit must be positive");
         return jdbcTemplate.queryForObject(
-                "select count(*) as pending_count, min(created) as oldest_created from outbox_kafka where processed is null",
+                "select (select count(*) from (select 1 from outbox_kafka where processed is null limit " + countLimit + ") pending) as pending_count, (select created from outbox_kafka where processed is null order by id asc limit 1) as first_created",
                 (rs, rowNum) -> {
-                    Timestamp oldest = rs.getTimestamp("oldest_created");
+                    Timestamp oldest = rs.getTimestamp("first_created");
                     return new OutboxMetrics.Pending(
                             rs.getLong("pending_count"), oldest == null ? null : oldest.toInstant());
                 });

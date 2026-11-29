@@ -76,10 +76,25 @@ class DatabaseCompatibilityIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(DatabaseDialect.class)
+    void boundsCountAndUsesProcessingOrder(DatabaseDialect dialect) {
+        Fixture f = fixture(dialect);
+        Instant created = Instant.parse("2026-01-02T03:04:05Z");
+        f.records.save(record(created, new byte[0], null)).block(WAIT);
+        f.records.save(record(created.minusSeconds(60), new byte[0], null)).block(WAIT);
+        f.records.save(record(created, new byte[0], null)).block(WAIT);
+        var pending = f.records.getPendingMetrics(2).block(WAIT);
+        assertEquals(2, pending.count());
+        assertEquals(created, pending.firstCreated());
+        assertEquals(3, f.records.getPendingMetrics(4).block(WAIT).count());
+        assertThrows(IllegalArgumentException.class, () -> f.records.getPendingMetrics(0).block(WAIT));
+    }
+
+    @ParameterizedTest
+    @EnumSource(DatabaseDialect.class)
     void roundTripsHeadersBinaryNullsAndUtcTimestamps(DatabaseDialect database) {
         Fixture f = fixture(database);
-        assertEquals(0, f.records.getPendingMetrics().block(WAIT).count());
-        assertNull(f.records.getPendingMetrics().block(WAIT).oldestCreated());
+        assertEquals(0, f.records.getPendingMetrics(10000).block(WAIT).count());
+        assertNull(f.records.getPendingMetrics(10000).block(WAIT).firstCreated());
         byte[] payload = new byte[100_000];
         payload[0] = (byte) 255;
         Map<String, String> headers = Map.of("한글", "quoted \"value\" 🐬");
@@ -87,8 +102,8 @@ class DatabaseCompatibilityIntegrationTest {
         var first = f.records.save(record(created, payload, headers)).block(WAIT);
         var second = f.records.save(record(created, new byte[0], null).toBuilder().key(null).build()).block(WAIT);
         assertTrue(first.getId() < second.getId());
-        assertEquals(2, f.records.getPendingMetrics().block(WAIT).count());
-        assertEquals(created, f.records.getPendingMetrics().block(WAIT).oldestCreated());
+        assertEquals(2, f.records.getPendingMetrics(10000).block(WAIT).count());
+        assertEquals(created, f.records.getPendingMetrics(10000).block(WAIT).firstCreated());
         var rows = f.records.getUnprocessedRecords(1).collectList().block(WAIT);
         assertEquals(1, rows.size());
         var found = rows.get(0);
@@ -102,7 +117,7 @@ class DatabaseCompatibilityIntegrationTest {
         assertTrue(nulls.getHeadersAsMap().isEmpty());
         Instant processed = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
         f.records.save(first.toBuilder().processed(processed).build()).block(WAIT);
-        assertEquals(1, f.records.getPendingMetrics().block(WAIT).count());
+        assertEquals(1, f.records.getPendingMetrics(10000).block(WAIT).count());
         assertEquals(processed, f.records.findById(first.getId()).block(WAIT).getProcessed());
         assertEquals(1L, f.records.deleteOutboxRecordByProcessedNotNullAndProcessedIsBefore(Instant.now()).block(WAIT));
         assertEquals(second.getId(), f.records.getUnprocessedRecords(10).blockFirst(WAIT).getId());

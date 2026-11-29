@@ -55,12 +55,15 @@ class OutboxProcessorMetricsTest {
         AtomicInteger succeeded = new AtomicInteger();
         AtomicInteger failed = new AtomicInteger();
         OutboxMetrics metrics = new OutboxMetrics() {
-            public Attempt startPublish() {
+            public ProcessorMetrics bind(String source) { return new ProcessorMetrics() {
+                public boolean enabled() { return true; }
+                public Attempt startPublish() {
                 return success -> {
                     if (scenario.equals("brokenMetrics")) throw new IllegalStateException("metrics unavailable");
                     (success ? succeeded : failed).incrementAndGet();
                 };
             }
+            }; }
         };
         var processor = new OutboxProcessor(repository, lock, () -> producer,
                 Duration.ofHours(1), Duration.ofHours(2), "owner", "source", 100, null, null, metrics);
@@ -71,7 +74,7 @@ class OutboxProcessorMetricsTest {
                 assertEquals(published ? 0 : 1, failed.get());
             }
             verify(repository, times(published ? 1 : 0)).saveInNewTransaction(any());
-            verify(repository, never()).getPendingMetrics();
+            verify(repository, never()).getPendingMetrics(10000);
         } finally { processor.close(); }
     }
 }

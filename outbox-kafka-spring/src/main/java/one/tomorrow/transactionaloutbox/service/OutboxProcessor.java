@@ -18,6 +18,8 @@ package one.tomorrow.transactionaloutbox.service;
 import lombok.Builder;
 import lombok.Getter;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSampler;
 import lombok.Value;
 import one.tomorrow.transactionaloutbox.commons.Longs;
 import one.tomorrow.transactionaloutbox.model.OutboxRecord;
@@ -78,11 +80,12 @@ public class OutboxProcessor {
     private final ScheduledExecutorService cleanupExecutor;
     private final byte[] eventSource;
     private final TracingService tracingService;
-    private final OutboxMetrics metrics;
-    private final OutboxMetrics.Registration metricsRegistration;
+    private final OutboxMetrics.ProcessorMetrics metrics;
+    private final BacklogSampler backlogSampler;
     private KafkaProducer<String, byte[]> producer;
     @Getter
     private volatile boolean active;
+    private volatile boolean closed;
     private Instant lastLockAckquisitionAttempt;
 
     private ScheduledFuture<?> schedule;
@@ -123,7 +126,22 @@ public class OutboxProcessor {
             CleanupSettings cleanupSettings,
             TracingService tracingService,
             AutowireCapableBeanFactory beanFactory, OutboxMetrics metrics) {
-        this.metrics = OutboxMetrics.safe(metrics);
+        this(repository, producerFactory, processingInterval, lockTimeout, lockOwnerId, eventSource, cleanupSettings, tracingService, beanFactory, metrics, null);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService,
+            AutowireCapableBeanFactory beanFactory, OutboxMetrics metrics, BacklogSettings backlogSettings) {
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> java.util.concurrent.CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -139,11 +157,12 @@ public class OutboxProcessor {
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
-        tryLockAcquisition();
-
         cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
-        metricsRegistration = this.metrics.monitor(
-                () -> java.util.concurrent.CompletableFuture.completedFuture(repository.getPendingMetrics()), this::isActive);
+        // Must stay the last statement: it starts lock acquisition and, through setActive(),
+        // backlog sampling on another thread. Both must only begin once every field above is
+        // assigned. A container @PostConstruct hook would not do instead, since callers may
+        // construct this processor directly, without a Spring context.
+        tryLockAcquisition();
     }
 
     private ScheduledExecutorService setupCleanupSchedule(OutboxRepository repository, CleanupSettings cleanupSettings) {
@@ -173,8 +192,12 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public void close() {
-        metricsRegistration.close();
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        boolean wasActive = active;
+        setActive(false);
+        backlogSampler.close();
         logger.info("Stopping OutboxProcessor with lockOwnerId {}.", lockOwnerId);
         if (schedule != null)
             schedule.cancel(false);
@@ -186,15 +209,23 @@ public class OutboxProcessor {
             cleanupExecutor.shutdown();
 
         producer.close();
-        if (active)
+        if (wasActive)
             lockService.releaseLock(lockOwnerId);
     }
 
     private void tryLockAcquisition() {
+        if (closed) return;
         try {
             boolean originalActive = active;
             logger.debug("{} trying to acquire outbox lock", lockOwnerId);
-            active = lockService.acquireOrRefreshLock(lockOwnerId);
+            boolean acquired = lockService.acquireOrRefreshLock(lockOwnerId);
+            synchronized (this) {
+                if (closed) {
+                    if (acquired) lockService.releaseLock(lockOwnerId);
+                    return;
+                }
+                setActive(acquired);
+            }
             lastLockAckquisitionAttempt = now();
             if (active) {
                 if (originalActive)
@@ -207,12 +238,19 @@ public class OutboxProcessor {
             else
                 scheduleTryLockAcquisition();
         } catch (Exception e) {
+            setActive(false);
             logger.warn("Failed trying lock acquisition or processing the outbox, trying again in {}", lockService.getLockTimeout(), e);
             scheduleTryLockAcquisition();
         }
     }
 
+    private synchronized void setActive(boolean value) {
+        active = value && !closed;
+        backlogSampler.activeChanged(active);
+    }
+
     private void processOutboxWithLock() {
+        if (closed) return;
         if (!active)
             throw new IllegalStateException("processOutbox must only be run when in active state");
 
@@ -226,7 +264,7 @@ public class OutboxProcessor {
             scheduleProcessing();
         } else {
             logger.info("Lock was lost, changing to inactive, now trying to acquire lock in {} ms", lockService.getLockTimeout().toMillis());
-            active = false;
+            setActive(false);
             scheduleTryLockAcquisition();
         }
 

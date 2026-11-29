@@ -71,6 +71,9 @@ public class TestTransactionalOutboxConfig {
             }
 
             @Override
+            public Optional<MetricsConfig> metrics() { return Optional.empty(); }
+
+            @Override
             public Optional<CleanupConfig> cleanup() {
                 return Optional.ofNullable(cleanupConfig);
             }

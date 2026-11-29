@@ -44,14 +44,15 @@ public interface OutboxRepository extends ReactiveCrudRepository<OutboxRecord, L
     @Query("select * from outbox_kafka where processed is null order by id asc limit :limit")
     Flux<OutboxRecord> getUnprocessedRecords(int limit);
 
-    record PendingMetrics(long pendingCount, Instant oldestCreated) {}
+    record PendingMetrics(long pendingCount, Instant firstCreated) {}
 
-    @Query("select count(*) as pending_count, min(created) as oldest_created from outbox_kafka where processed is null")
-    Mono<PendingMetrics> queryPendingMetrics();
+    @Query("select (select count(*) from (select 1 from outbox_kafka where processed is null limit :countLimit) pending) as pending_count, (select created from outbox_kafka where processed is null order by id asc limit 1) as first_created")
+    Mono<PendingMetrics> queryPendingMetrics(int countLimit);
 
-    default Mono<OutboxMetrics.Pending> getPendingMetrics() {
-        return queryPendingMetrics().map(row -> new OutboxMetrics.Pending(
-                row.pendingCount(), row.oldestCreated()));
+    default Mono<OutboxMetrics.Pending> getPendingMetrics(int countLimit) {
+        if (countLimit < 1) return Mono.error(new IllegalArgumentException("Count limit must be positive"));
+        return queryPendingMetrics(countLimit).map(row -> new OutboxMetrics.Pending(
+                row.pendingCount(), row.firstCreated()));
     }
 
     Mono<Long> deleteOutboxRecordByProcessedNotNullAndProcessedIsBefore(Instant deleteOlderThan);

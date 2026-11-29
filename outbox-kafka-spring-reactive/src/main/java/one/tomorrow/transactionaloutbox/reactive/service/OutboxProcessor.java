@@ -18,6 +18,8 @@ package one.tomorrow.transactionaloutbox.reactive.service;
 import lombok.Builder;
 import lombok.Getter;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSampler;
 import lombok.Value;
 import one.tomorrow.transactionaloutbox.commons.Longs;
 import one.tomorrow.transactionaloutbox.reactive.model.OutboxRecord;
@@ -81,11 +83,12 @@ public class OutboxProcessor {
     private final byte[] eventSource;
     private final int batchSize;
     private final TracingService tracingService;
-    private final OutboxMetrics metrics;
-    private final OutboxMetrics.Registration metricsRegistration;
+    private final OutboxMetrics.ProcessorMetrics metrics;
+    private final BacklogSampler backlogSampler;
     private KafkaProducer<String, byte[]> producer;
     @Getter
     private volatile boolean active;
+    private volatile boolean closed;
     private Instant lastLockAckquisitionAttempt;
 
     private ScheduledFuture<?> schedule;
@@ -141,7 +144,23 @@ public class OutboxProcessor {
             int batchSize,
             CleanupSettings cleanupSettings,
             TracingService tracingService, OutboxMetrics metrics) {
-        this.metrics = OutboxMetrics.safe(metrics);
+        this(repository, lockService, producerFactory, processingInterval, lockTimeout, lockOwnerId, eventSource, batchSize, cleanupSettings, tracingService, metrics, null);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            OutboxLockService lockService,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            int batchSize,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService, OutboxMetrics metrics, BacklogSettings backlogSettings) {
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> repository.getPendingMetrics(backlogSettings.countLimit()).toFuture());
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -157,10 +176,12 @@ public class OutboxProcessor {
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
-        tryLockAcquisition();
-
         cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
-        metricsRegistration = this.metrics.monitor(() -> repository.getPendingMetrics().toFuture(), this::isActive);
+        // Must stay the last statement: it starts lock acquisition and, through setActive(),
+        // backlog sampling on another thread. Both must only begin once every field above is
+        // assigned. A container @PostConstruct hook would not do instead, since callers may
+        // construct this processor directly, without a Spring context.
+        tryLockAcquisition();
     }
 
     /** Register a callback that's invoked before a producer is closed. */
@@ -217,8 +238,11 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public void close() {
-        metricsRegistration.close();
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        setActive(false);
+        backlogSampler.close();
         logger.info("Stopping OutboxProcessor.");
         if (schedule != null)
             schedule.cancel(false);
@@ -234,12 +258,19 @@ public class OutboxProcessor {
     }
 
     private void tryLockAcquisition() {
+        if (closed) return;
         boolean originalActive = active;
         logger.debug("{} trying to acquire outbox lock", lockOwnerId);
 
         lockService.acquireOrRefreshLock(lockOwnerId, lockTimeout, active)
                 .doOnNext(acquiredOrRefreshedLock -> {
-                    this.active = acquiredOrRefreshedLock;
+                    synchronized (this) {
+                        if (closed) {
+                            if (acquiredOrRefreshedLock) lockService.releaseLock(lockOwnerId).subscribe();
+                            return;
+                        }
+                        setActive(acquiredOrRefreshedLock);
+                    }
                     lastLockAckquisitionAttempt = now();
                     if (acquiredOrRefreshedLock) {
                         if (originalActive)
@@ -253,12 +284,19 @@ public class OutboxProcessor {
                         scheduleTryLockAcquisition();
                     }
                 }).doOnError(e -> {
+                    setActive(false);
                     logger.warn("Failed trying to acquire outbox lock, trying again in {}", lockTimeout, e);
                     scheduleTryLockAcquisition();
                 }).subscribe();
     }
 
+    private synchronized void setActive(boolean value) {
+        active = value && !closed;
+        backlogSampler.activeChanged(active);
+    }
+
     private void processOutboxWithLock() {
+        if (closed) return;
         if (!active) {
             logger.warn("processOutbox must only be run when in active state");
             scheduleTryLockAcquisition();
@@ -282,7 +320,7 @@ public class OutboxProcessor {
                 ))
                 .onErrorResume(e -> {
                     logger.warn("Failed to run with lock, trying to acquire lock in {} ms", lockTimeout.toMillis(), e);
-                    active = false;
+                    setActive(false);
                     scheduleTryLockAcquisition();
                     return Mono.empty();
                 })
@@ -291,7 +329,7 @@ public class OutboxProcessor {
                         scheduleProcessing();
                     } else {
                         logger.info("Lock was lost, changing to inactive, now trying to acquire lock in {} ms", lockTimeout.toMillis());
-                        active = false;
+                        setActive(false);
                         scheduleTryLockAcquisition();
                     }
                 }).subscribe();

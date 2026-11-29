@@ -73,12 +73,16 @@ public class OutboxRepository {
     }
 
     @Transactional
-    public OutboxMetrics.Pending getPendingMetrics() {
-        Object[] result = entityManager.createQuery(
-                "SELECT COUNT(o), MIN(o.created) FROM OutboxRecord o WHERE o.processed IS NULL", Object[].class)
+    public OutboxMetrics.Pending getPendingMetrics(int countLimit) {
+        if (countLimit < 1) throw new IllegalArgumentException("Count limit must be positive");
+        Object[] result = (Object[]) entityManager.createNativeQuery(
+                "select (select count(*) from (select 1 from outbox_kafka where processed is null limit " + countLimit
+                        + ") pending) as pending_count, (select created from outbox_kafka where processed is null order by id asc limit 1) as first_created")
+                .unwrap(org.hibernate.query.NativeQuery.class)
+                .addScalar("pending_count", Long.class)
+                .addScalar("first_created", Instant.class)
                 .getSingleResult();
-        return new OutboxMetrics.Pending(
-                ((Number) result[0]).longValue(), (Instant) result[1]);
+        return new OutboxMetrics.Pending(((Number) result[0]).longValue(), (Instant) result[1]);
     }
 
     /**

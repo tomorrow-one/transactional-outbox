@@ -62,8 +62,13 @@ public class OutboxProcessorTest {
     private final AtomicInteger failedPublishes = new AtomicInteger();
     private final one.tomorrow.transactionaloutbox.metrics.OutboxMetrics metrics =
             new one.tomorrow.transactionaloutbox.metrics.OutboxMetrics() {
-                public Attempt startPublish() {
-                    return success -> (success ? successfulPublishes : failedPublishes).incrementAndGet();
+                public ProcessorMetrics bind(String source) {
+                    return new ProcessorMetrics() {
+                        public boolean enabled() { return true; }
+                        public Attempt startPublish() {
+                            return success -> (success ? successfulPublishes : failedPublishes).incrementAndGet();
+                        }
+                    };
                 }
             };
     private OutboxProcessor processor;

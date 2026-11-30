@@ -83,6 +83,7 @@ public class OutboxProcessor {
     private KafkaProducer<String, byte[]> producer;
     @Getter
     private boolean active;
+    private boolean closed; // guarded by this
     private Instant lastLockAckquisitionAttempt;
 
     private ScheduledFuture<?> schedule;
@@ -198,6 +199,7 @@ public class OutboxProcessor {
 
     @PreDestroy
     public void close() {
+        markClosed();
         logger.info("Stopping OutboxProcessor.");
         if (schedule != null)
             schedule.cancel(false);
@@ -252,9 +254,7 @@ public class OutboxProcessor {
         lockService.runWithLock(lockOwnerId, Mono.defer(() ->
                 processOutbox()
                         .onErrorResume(e -> {
-                            logger.warn("Recreating producer, due to failure while processing outbox.", e);
-                            closeProducer();
-                            createProducer(producerFactory);
+                            recreateProducer(e);
                             return Mono.empty();
                         })
                         .then()
@@ -274,6 +274,22 @@ public class OutboxProcessor {
                         scheduleTryLockAcquisition();
                     }
                 }).subscribe();
+    }
+
+    /** Synchronized with {@link #markClosed()}, so that no producer is created that would never be closed. */
+    private synchronized void recreateProducer(Throwable cause) {
+        if (closed) {
+            logger.debug("Not recreating producer for lockOwnerId {}, processor is closed: {}", lockOwnerId, cause.toString());
+            return;
+        }
+        logger.warn("Recreating producer, due to failure while processing outbox.", cause);
+        closeProducer();
+        createProducer(producerFactory);
+    }
+
+    /** The producer must be closed after this, but without holding the monitor (closing it may block). */
+    private synchronized void markClosed() {
+        closed = true;
     }
 
     private Mono<List<OutboxRecord>> processOutbox() {

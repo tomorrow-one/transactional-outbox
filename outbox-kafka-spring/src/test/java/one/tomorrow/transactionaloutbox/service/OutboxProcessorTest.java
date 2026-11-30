@@ -24,6 +24,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatcher;
@@ -32,12 +33,15 @@ import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.lang.Thread.sleep;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 @SuppressWarnings("unchecked")
@@ -81,6 +85,12 @@ public class OutboxProcessorTest {
         when(record1.getKey()).thenReturn("r1");
         when(record2.getId()).thenReturn(2L);
         when(record2.getKey()).thenReturn("r2");
+    }
+
+    /* Stops the lock acquisition loop, which would otherwise fill the heap with recorded mock invocations */
+    @AfterEach
+    public void tearDown() {
+        processor.close();
     }
 
     /* Verifies, that all items are submitted to producer.send before the first future.get() is invoked */
@@ -135,6 +145,48 @@ public class OutboxProcessorTest {
 
         verify(repository, never()).updateProcessed(eq(record1.getId()), any());
         verify(repository).updateProcessed(eq(record2.getId()), any());
+    }
+
+    /* Verifies that a batch failing because the processor got closed meanwhile does not leak a new producer */
+    @Test
+    public void shouldNotRecreateProducerWhenClosedWhileProcessingOutbox() throws InterruptedException {
+        CountDownLatch sendStarted = new CountDownLatch(1);
+        CountDownLatch processorClosed = new CountDownLatch(1);
+        CountDownLatch batchProcessed = new CountDownLatch(1);
+
+        KafkaProducerFactory factory = mock(KafkaProducerFactory.class);
+        KafkaProducer<String, byte[]> testeeProducer = mock(KafkaProducer.class);
+        when(factory.createKafkaProducer()).thenReturn(testeeProducer);
+
+        OutboxLockService lockService = mock(OutboxLockService.class);
+        when(lockService.getLockTimeout()).thenReturn(Duration.ofMinutes(1));
+        when(lockService.acquireOrRefreshLock(anyString())).thenReturn(true);
+        when(lockService.runWithLock(anyString(), any())).thenAnswer(invocation -> {
+            invocation.<Runnable>getArgument(1).run();
+            if (sendStarted.getCount() == 0)
+                batchProcessed.countDown();
+            return true;
+        });
+        when(beanFactory.initializeBean(any(), anyString())).thenReturn(lockService);
+
+        // the first batch is processed by the constructor, the second one by the executor
+        when(repository.getUnprocessedRecords(anyInt())).thenReturn(List.of(), List.of(record1));
+        when(testeeProducer.send(any(), any())).thenAnswer(invocation -> {
+            sendStarted.countDown();
+            assertTrue(processorClosed.await(5, SECONDS));
+            throw new IllegalStateException("Cannot perform operation after producer has been closed");
+        });
+
+        OutboxProcessor testee = new OutboxProcessor(repository, factory, Duration.ofMillis(1), Duration.ofMinutes(1),
+                "lockOwnerId", "eventSource", beanFactory);
+        assertTrue(sendStarted.await(5, SECONDS));
+
+        testee.close();
+        processorClosed.countDown();
+
+        assertTrue(batchProcessed.await(5, SECONDS));
+        verify(factory, times(1)).createKafkaProducer();
+        verify(testeeProducer).close();
     }
 
     @NotNull

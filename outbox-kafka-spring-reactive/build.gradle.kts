@@ -56,7 +56,7 @@ dependencies {
     testRuntimeOnly("io.asyncer:r2dbc-mysql:1.4.3")
     testImplementation("org.flywaydb:flyway-database-postgresql:13.13.0")
     testImplementation("org.flywaydb.flyway-test-extensions:flyway-spring-test:10.0.0")
-    testImplementation("org.awaitility:awaitility:4.3.0")
+    testImplementation("org.awaitility:awaitility:4.4.0")
     testImplementation("org.apache.logging.log4j:log4j-core:$log4jVersion")
     testImplementation("org.apache.logging.log4j:log4j-slf4j2-impl:$log4jVersion")
     testImplementation("org.apache.commons:commons-dbcp2:2.14.0")

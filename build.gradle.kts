@@ -2,11 +2,11 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
 import org.gradle.api.tasks.testing.logging.TestLogEvent.*
 import org.jreleaser.model.Active.*
 
-project(":commons").version = "3.2.0"
-project(":outbox-kafka-spring").version = "4.2.0"
-project(":outbox-kafka-spring-reactive").version = "4.2.0"
-project(":outbox-kafka-quarkus").version = "1.1.0"
-project(":outbox-kafka-quarkus-deployment").version = "1.1.0"
+project(":commons").version = "3.2.1-SNAPSHOT"
+project(":outbox-kafka-spring").version = "4.2.1-SNAPSHOT"
+project(":outbox-kafka-spring-reactive").version = "4.2.1-SNAPSHOT"
+project(":outbox-kafka-quarkus").version = "1.1.1-SNAPSHOT"
+project(":outbox-kafka-quarkus-deployment").version = "1.1.1-SNAPSHOT"
 
 plugins {
     id("java-library")

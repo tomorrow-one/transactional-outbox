@@ -49,9 +49,7 @@ subprojects {
     java {
         sourceCompatibility = JavaVersion.VERSION_17
 
-        if (name != "outbox-kafka-quarkus-deployment") {
-            withJavadocJar()
-        }
+        withJavadocJar()
         withSourcesJar()
 
         registerFeature("protobufSupport") {

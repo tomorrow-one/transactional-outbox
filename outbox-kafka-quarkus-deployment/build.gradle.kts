@@ -25,3 +25,8 @@ dependencies {
     testImplementation("io.smallrye.reactive:smallrye-reactive-messaging-in-memory")
     testImplementation("org.awaitility:awaitility")
 }
+
+// Maven Central requires a javadoc jar, but this module has only package-private classes
+tasks.withType<Javadoc> {
+    options.memberLevel = JavadocMemberLevel.PACKAGE
+}

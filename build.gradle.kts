@@ -2,11 +2,11 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
 import org.gradle.api.tasks.testing.logging.TestLogEvent.*
 import org.jreleaser.model.Active.*
 
-project(":commons").version = "3.1.1-SNAPSHOT"
-project(":outbox-kafka-spring").version = "4.1.1-SNAPSHOT"
-project(":outbox-kafka-spring-reactive").version = "4.1.1-SNAPSHOT"
-project(":outbox-kafka-quarkus").version = "1.0.1-SNAPSHOT"
-project(":outbox-kafka-quarkus-deployment").version = "1.0.1-SNAPSHOT"
+project(":commons").version = "3.2.0"
+project(":outbox-kafka-spring").version = "4.2.0"
+project(":outbox-kafka-spring-reactive").version = "4.2.0"
+project(":outbox-kafka-quarkus").version = "1.1.0"
+project(":outbox-kafka-quarkus-deployment").version = "1.1.0"
 
 plugins {
     id("java-library")
@@ -49,9 +49,7 @@ subprojects {
     java {
         sourceCompatibility = JavaVersion.VERSION_17
 
-        if (name != "outbox-kafka-quarkus-deployment") {
-            withJavadocJar()
-        }
+        withJavadocJar()
         withSourcesJar()
 
         registerFeature("protobufSupport") {

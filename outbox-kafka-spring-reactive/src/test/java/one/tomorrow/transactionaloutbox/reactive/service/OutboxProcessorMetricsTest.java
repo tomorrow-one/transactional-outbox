@@ -18,8 +18,10 @@ package one.tomorrow.transactionaloutbox.reactive.service;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
 import one.tomorrow.transactionaloutbox.reactive.model.OutboxRecord;
 import one.tomorrow.transactionaloutbox.reactive.repository.OutboxRepository;
+import one.tomorrow.transactionaloutbox.reactive.tracing.TracingService;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
@@ -76,5 +78,49 @@ class OutboxProcessorMetricsTest {
             verify(repository, times(published ? 1 : 0)).saveInNewTransaction(any());
             verify(repository, never()).getPendingMetrics(10000);
         } finally { processor.close(); }
+    }
+
+    /* Metrics must be bound only after the fallible producer creation: otherwise a gauge is
+     * left registered for a construction attempt that never produced a working processor, and
+     * Micrometer would keep returning that orphaned gauge on a retry with the same registry
+     * and source. */
+    @Test
+    void metricsAreNotBoundWhenProducerCreationFails() {
+        var repository = mock(OutboxRepository.class);
+        var lock = mock(OutboxLockService.class);
+        OutboxMetrics metricsSpy = mock(OutboxMetrics.class);
+
+        assertThrows(RuntimeException.class, () -> new OutboxProcessor(
+                repository, lock, () -> { throw new RuntimeException("broker unreachable"); },
+                Duration.ofHours(1), Duration.ofHours(2), "owner", "source", 100, null, null, metricsSpy));
+
+        verify(metricsSpy, never()).bind(any());
+    }
+
+    /* As the send fails synchronously, the callback is never invoked, so without an explicit
+     * publishFailed(e) the span started by traceOutboxRecordProcessing would never finish. */
+    @Test
+    void publishSynchronousFailureFinishesTracing() {
+        var repository = mock(OutboxRepository.class);
+        var lock = mock(OutboxLockService.class);
+        KafkaProducer<String, byte[]> producer = mock(KafkaProducer.class);
+        var record = OutboxRecord.builder().id(1L).topic("topic").created(Instant.now()).value(new byte[]{1}).build();
+        when(repository.getUnprocessedRecords(anyInt())).thenReturn(Flux.just(record));
+        when(lock.acquireOrRefreshLock(anyString(), any(), anyBoolean())).thenReturn(Mono.just(true));
+        when(lock.releaseLock(anyString())).thenReturn(Mono.empty());
+        when(lock.runWithLock(anyString(), any())).thenAnswer(inv -> ((Mono<?>) inv.getArgument(1)).thenReturn(true));
+        when(producer.send(any(), any())).thenThrow(new IllegalArgumentException("invalid record"));
+
+        TracingService tracingService = mock(TracingService.class);
+        TracingService.TraceOutboxRecordProcessingResult tracingResult = mock(TracingService.TraceOutboxRecordProcessingResult.class);
+        when(tracingService.traceOutboxRecordProcessing(any())).thenReturn(tracingResult);
+
+        var processor = new OutboxProcessor(repository, lock, () -> producer,
+                Duration.ofHours(1), Duration.ofHours(2), "owner", "source", null, tracingService);
+        try {
+            verify(tracingResult).publishFailed(any());
+        } finally {
+            processor.close();
+        }
     }
 }

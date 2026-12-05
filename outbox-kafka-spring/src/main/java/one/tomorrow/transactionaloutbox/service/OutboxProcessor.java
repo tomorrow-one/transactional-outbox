@@ -139,9 +139,6 @@ public class OutboxProcessor {
             CleanupSettings cleanupSettings,
             TracingService tracingService,
             AutowireCapableBeanFactory beanFactory, OutboxMetrics metrics, BacklogSettings backlogSettings) {
-        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
-        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
-                () -> java.util.concurrent.CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -157,12 +154,23 @@ public class OutboxProcessor {
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
-        cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
-        // Must stay the last statement: it starts lock acquisition and, through setActive(),
-        // backlog sampling on another thread. Both must only begin once every field above is
-        // assigned. A container @PostConstruct hook would not do instead, since callers may
-        // construct this processor directly, without a Spring context.
+        // Bind after every fallible step above: if bean lookup or producer creation throws, no
+        // gauge is left registered for a construction attempt that never produced a working
+        // processor (Micrometer would otherwise keep returning that orphaned gauge on a retry
+        // with the same registry and source).
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> java.util.concurrent.CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
+
+        // Must run before the cleanup schedule is set up below: it starts lock acquisition and,
+        // through setActive(), backlog sampling on another thread, and both must only begin
+        // once every field above is assigned. A container @PostConstruct hook would not do
+        // instead, since callers may construct this processor directly, without a Spring context.
         tryLockAcquisition();
+        // Set up after the initial lock acquisition attempt completes, so cleanup's first run
+        // (initial delay 0) doesn't race that attempt and find active == false, which would
+        // skip cleanup until the next interval.
+        cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
     }
 
     private ScheduledExecutorService setupCleanupSchedule(OutboxRepository repository, CleanupSettings cleanupSettings) {
@@ -195,7 +203,6 @@ public class OutboxProcessor {
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        boolean wasActive = active;
         setActive(false);
         backlogSampler.close();
         logger.info("Stopping OutboxProcessor with lockOwnerId {}.", lockOwnerId);
@@ -209,8 +216,10 @@ public class OutboxProcessor {
             cleanupExecutor.shutdown();
 
         producer.close();
-        if (wasActive)
-            lockService.releaseLock(lockOwnerId);
+        // Release unconditionally: a transient failure while refreshing the lock may have
+        // flipped active to false already, even though this instance might still own the lock
+        // in the database. releaseLock is scoped to lockOwnerId, so it's a no-op otherwise.
+        lockService.releaseLock(lockOwnerId);
     }
 
     private void tryLockAcquisition() {
@@ -313,7 +322,9 @@ public class OutboxProcessor {
         try {
             return producer.send(toProducerRecord(outboxRecord, tracingResult.getHeaders()), callback);
         } catch (RuntimeException e) {
+            // send() failed synchronously, so the callback above is never invoked for this record.
             attempt.complete(false);
+            tracingResult.publishFailed(e);
             throw e;
         }
     }

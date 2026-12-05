@@ -25,8 +25,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A swallowed instrumentation failure must still surface once, not disappear without a trace. */
@@ -151,6 +153,24 @@ class OutboxMetricsTest {
         assertEquals(2, countOccurrences(output, "WARN"));
         assertTrue(output.contains("Backlog.close"));
         assertTrue(output.contains("OutboxMetrics.close"));
+    }
+
+    /* A ProcessorMetrics implementation that doesn't override enabled() must be treated as
+     * enabled, not silently replaced by the no-op in bindSafely. */
+    @Test
+    void processorMetricsWithoutEnabledOverrideIsTreatedAsEnabled() {
+        AtomicBoolean invoked = new AtomicBoolean();
+        ProcessorMetrics custom = new ProcessorMetrics() {
+            @Override public Attempt startPublish() { invoked.set(true); return success -> {}; }
+        };
+        ProcessorMetrics safe = bindBrokenProcessorMetrics(custom);
+        safe.startPublish();
+        assertTrue(invoked.get());
+    }
+
+    @Test
+    void noopProcessorIsNeverEnabled() {
+        assertFalse(OutboxMetrics.NOOP_PROCESSOR.enabled());
     }
 
     private static ProcessorMetrics bindBrokenProcessorMetrics(ProcessorMetrics brokenDelegate) {

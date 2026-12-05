@@ -15,6 +15,9 @@
  */
 package one.tomorrow.transactionaloutbox.metrics;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,6 +27,8 @@ import java.util.function.Supplier;
 
 /** Owned by a processor. Each lock tenure owns its own gauge registration. */
 public final class BacklogSampler implements AutoCloseable {
+    private static final Logger logger = LoggerFactory.getLogger(BacklogSampler.class);
+
     private final OutboxMetrics.ProcessorMetrics metrics;
     private final BacklogSettings settings;
     private final Supplier<CompletionStage<OutboxMetrics.Pending>> query;
@@ -66,7 +71,8 @@ public final class BacklogSampler implements AutoCloseable {
         }
         try {
             query.get().whenComplete((pending, error) -> complete(expected, pending, error));
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            logger.warn("Backlog sampling query failed", e);
             complete(expected, null, e);
         }
     }

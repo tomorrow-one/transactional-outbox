@@ -24,7 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Framework-independent instrumentation, bound separately for each processor. */
 public interface OutboxMetrics {
     OutboxMetrics NOOP = new OutboxMetrics() {};
-    ProcessorMetrics NOOP_PROCESSOR = new ProcessorMetrics() {};
+    ProcessorMetrics NOOP_PROCESSOR = new ProcessorMetrics() {
+        @Override public boolean enabled() { return false; }
+    };
     Backlog NOOP_BACKLOG = new Backlog() {};
     Attempt NOOP_ATTEMPT = success -> {};
 
@@ -42,7 +44,9 @@ public interface OutboxMetrics {
     }
 
     interface ProcessorMetrics extends AutoCloseable {
-        default boolean enabled() { return false; }
+        /** A custom implementation that forgets to override this is still used, not silently
+         *  replaced by the no-op; {@link #NOOP_PROCESSOR} overrides it to false. */
+        default boolean enabled() { return true; }
         default Attempt startPublish() { return NOOP_ATTEMPT; }
         default void active(boolean active) {}
         default Backlog openBacklog() { return NOOP_BACKLOG; }

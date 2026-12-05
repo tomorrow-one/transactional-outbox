@@ -128,12 +128,9 @@ public class OutboxProcessor {
             MessagePublisherFactory publisherFactory,
             OutboxLockService lockService,
             TracingService tracingService, OutboxMetrics metrics) {
-        this.metrics = OutboxMetrics.bindSafely(metrics, config.eventSource());
         BacklogSettings backlogSettings = config.metrics().flatMap(TransactionalOutboxConfig.MetricsConfig::backlog)
                 .flatMap(backlog -> backlog.interval().map(interval -> new BacklogSettings(interval, backlog.countLimit())))
                 .orElse(null);
-        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
-                () -> CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
         if (config.enabled())
             logger.info("Starting outbox processor with lockOwnerId {}, source {}, processing interval {} ms" +
                         " and publisher factory {}", config.lockOwnerId(), config.eventSource(), config.processingInterval().toMillis(), publisherFactory);
@@ -150,7 +147,14 @@ public class OutboxProcessor {
         this.publisherFactory = publisherFactory;
 
         if (config.enabled()) {
+            // Create the publisher, the one fallible step here, before binding metrics below:
+            // if it throws, no gauge is left registered for a construction attempt that never
+            // produced a working processor (Micrometer would otherwise keep returning that
+            // orphaned gauge on a retry with the same registry and source).
             this.publisher = publisherFactory.create();
+            this.metrics = OutboxMetrics.bindSafely(metrics, config.eventSource());
+            this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                    () -> CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
             scheduledExecutor = Executors.newSingleThreadScheduledExecutor();
             cleanupExecutor = config.cleanup()
                     .map(cleanup -> setupCleanupSchedule(repository, cleanup))
@@ -162,6 +166,9 @@ public class OutboxProcessor {
             tryLockAcquisition(false);
         } else {
             this.publisher = null;
+            this.metrics = OutboxMetrics.bindSafely(metrics, config.eventSource());
+            this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                    () -> CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
             scheduledExecutor = null;
             cleanupExecutor = null;
         }
@@ -197,7 +204,6 @@ public class OutboxProcessor {
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        boolean wasActive = active;
         setActive(false);
         backlogSampler.close();
         if (enabled) {
@@ -212,8 +218,11 @@ public class OutboxProcessor {
                 cleanupExecutor.shutdownNow();
 
             publisher.close();
-            if (wasActive)
-                lockService.releaseLock(lockOwnerId);
+            // Release unconditionally: a transient failure while refreshing the lock may have
+            // flipped active to false already, even though this instance might still own the
+            // lock in the database. releaseLock is scoped to lockOwnerId, so it's a no-op
+            // otherwise.
+            lockService.releaseLock(lockOwnerId);
         }
     }
 
@@ -319,10 +328,13 @@ public class OutboxProcessor {
                 new ArrayList<>();
         RuntimeException publishFailure = null;
         for (OutboxRecord outboxRecord : repository.getUnprocessedRecords(BATCH_SIZE)) {
-            TraceOutboxRecordProcessingResult tracingResult =
-                    tracingService.traceOutboxRecordProcessing(outboxRecord);
             OutboxMetrics.Attempt attempt = metrics.startPublish();
+            TraceOutboxRecordProcessingResult tracingResult = null;
             try {
+                // traceOutboxRecordProcessing is inside the try too: if it throws for this
+                // record, already-dispatched records before it still get awaited and completed
+                // below, exactly as when publish() throws synchronously.
+                tracingResult = tracingService.traceOutboxRecordProcessing(outboxRecord);
                 Future<?> futureResult = publisher.publish(
                         outboxRecord.getId(),
                         outboxRecord.getTopic(),
@@ -332,6 +344,10 @@ public class OutboxProcessor {
                 dispatched.add(Tuple4.of(outboxRecord, tracingResult, futureResult, attempt));
             } catch (RuntimeException e) {
                 attempt.complete(false);
+                // publish() failed synchronously, so its callback (if any) is never invoked for
+                // this record; tracingResult is null only if traceOutboxRecordProcessing itself
+                // threw, in which case there's no span to finish.
+                if (tracingResult != null) tracingResult.publishFailed(e);
                 publishFailure = e;
                 break;
             }
@@ -379,13 +395,23 @@ public class OutboxProcessor {
     }
 
     private static void await(Future<?> future) {
+        // On shutdown, close() interrupts this thread while it's awaiting. An interrupt here
+        // says nothing about the future's outcome (Kafka may still acknowledge the record), so
+        // retry get() instead of counting the interrupt itself as a publish failure.
+        boolean interrupted = false;
         try {
-            future.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
+            while (true) {
+                try {
+                    future.get();
+                    return;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
         } catch (ExecutionException e) {
             throw new RuntimeException(e);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

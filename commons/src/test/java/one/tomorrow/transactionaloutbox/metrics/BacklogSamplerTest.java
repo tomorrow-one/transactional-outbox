@@ -144,6 +144,26 @@ class BacklogSamplerTest {
         assertDoesNotThrow(bound::close);
     }
 
+    /* The scheduled sampling task must survive a query that throws an Error, not just a
+     * RuntimeException: an uncaught Throwable escaping the scheduled task silently cancels all
+     * future ticks, and inFlight is never reset, so sampling would be wedged forever. */
+    @Test
+    void queryThrowingErrorDoesNotPermanentlyBlockSampling() throws Exception {
+        var metrics = new RecordingMetrics();
+        var queries = new AtomicInteger();
+        try (var sampler = new BacklogSampler(metrics, settings, () -> {
+                if (queries.incrementAndGet() == 1) throw new StackOverflowError("boom");
+                return CompletableFuture.completedFuture(new OutboxMetrics.Pending(5, Instant.now()));
+            })) {
+            sampler.activeChanged(true);
+            await(() -> queries.get() == 1);
+            await(() -> metrics.registrations.get(0).failures == 1);
+            await(() -> queries.get() >= 2);
+            await(() -> metrics.registrations.get(0).pending != null);
+            assertEquals(5, metrics.registrations.get(0).pending.count());
+        }
+    }
+
     @Test
     void rejectsInvalidSettings() {
         assertThrows(IllegalArgumentException.class, () -> new BacklogSettings(Duration.ZERO));

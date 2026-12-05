@@ -158,9 +158,6 @@ public class OutboxProcessor {
             int batchSize,
             CleanupSettings cleanupSettings,
             TracingService tracingService, OutboxMetrics metrics, BacklogSettings backlogSettings) {
-        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
-        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
-                () -> repository.getPendingMetrics(backlogSettings.countLimit()).toFuture());
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -175,6 +172,14 @@ public class OutboxProcessor {
         createProducer(producerFactory);
 
         executor = Executors.newSingleThreadScheduledExecutor();
+
+        // Bind after producer creation above, the one fallible step here: if it throws, no
+        // gauge is left registered for a construction attempt that never produced a working
+        // processor (Micrometer would otherwise keep returning that orphaned gauge on a retry
+        // with the same registry and source).
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> repository.getPendingMetrics(backlogSettings.countLimit()).toFuture());
 
         cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
         // Must stay the last statement: it starts lock acquisition and, through setActive(),
@@ -362,7 +367,9 @@ public class OutboxProcessor {
                     }
                 });
             } catch (RuntimeException e) {
+                // send() failed synchronously, so the callback above is never invoked for this record.
                 attempt.complete(false);
+                tracingResult.publishFailed(e);
                 monoSink.error(e);
             }
         });

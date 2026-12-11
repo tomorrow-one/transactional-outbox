@@ -64,9 +64,9 @@ dependencies {
     compileOnly("io.opentelemetry:opentelemetry-api")
 
     // Test dependencies
-    testImplementation("io.quarkus:quarkus-junit5")
+    testImplementation("io.quarkus:quarkus-junit")
     testImplementation("io.quarkus:quarkus-flyway")
-    testImplementation("io.quarkus:quarkus-junit5-mockito")
+    testImplementation("io.quarkus:quarkus-junit-mockito")
     testImplementation("io.quarkus:quarkus-devservices-postgresql:$quarkusVersion")
     testImplementation("io.quarkus:quarkus-jdbc-postgresql")
     testImplementation("io.quarkus:quarkus-jdbc-mysql")
@@ -77,7 +77,7 @@ dependencies {
     testImplementation("org.awaitility:awaitility")
     testImplementation("io.quarkus:quarkus-smallrye-fault-tolerance")
     testImplementation("io.quarkus:quarkus-messaging-kafka")
-    testImplementation("io.smallrye.reactive:smallrye-reactive-messaging-in-memory")
+    testImplementation("io.smallrye.reactive:smallrye-reactive-messaging-testing")
     testImplementation("io.quarkus:quarkus-smallrye-health")
 
     // Test tracing dependencies
@@ -87,8 +87,8 @@ dependencies {
 }
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
 }
 
 tasks.withType<Test> {

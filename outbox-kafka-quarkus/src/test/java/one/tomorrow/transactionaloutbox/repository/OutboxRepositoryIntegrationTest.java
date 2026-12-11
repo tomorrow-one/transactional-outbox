@@ -45,8 +45,8 @@ class OutboxRepositoryIntegrationTest {
     @Transactional
     void cleanUp() {
         entityManager
-                .createQuery("DELETE FROM OutboxRecord")
-                .executeUpdate();
+                .createStatement("DELETE FROM OutboxRecord")
+                .execute();
     }
 
     @Test
@@ -146,9 +146,9 @@ class OutboxRepositoryIntegrationTest {
         repository.persist(second);
         repository.persist(newRecord(null, "topic", "key", "value", Collections.emptyMap()));
         entityManager.flush();
-        entityManager.createNativeQuery("update outbox_kafka set created = :created where id = :id")
+        entityManager.createNativeStatement("update outbox_kafka set created = :created where id = :id")
                 .setParameter("created", first.getCreated().minusSeconds(60))
-                .setParameter("id", second.getId()).executeUpdate();
+                .setParameter("id", second.getId()).execute();
         var pending = repository.getPendingMetrics(2);
         assertEquals(2, pending.count());
         assertTrue(Duration.between(first.getCreated(), pending.firstCreated()).abs()
@@ -158,7 +158,7 @@ class OutboxRepositoryIntegrationTest {
     }
 
     private boolean outboxRecordExists(Long id) {
-        Long result = (Long) entityManager.createQuery("select count(*) from OutboxRecord o where o.id=:id")
+        Long result = entityManager.createQuery("select count(*) from OutboxRecord o where o.id=:id", Long.class)
                 .setParameter("id", id)
                 .getSingleResult();
         return result > 0;

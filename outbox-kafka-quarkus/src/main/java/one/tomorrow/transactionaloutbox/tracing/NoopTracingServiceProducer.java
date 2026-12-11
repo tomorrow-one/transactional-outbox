@@ -15,7 +15,8 @@
  */
 package one.tomorrow.transactionaloutbox.tracing;
 
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Reserve;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
@@ -25,7 +26,8 @@ public class NoopTracingServiceProducer {
 
     @Produces
     @Singleton
-    @DefaultBean
+    @Reserve
+    @Priority(0)
     TracingService tracingService() {
         return new NoopTracingService();
     }

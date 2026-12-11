@@ -95,7 +95,7 @@ class TransactionalOutboxExtensionTest {
     @AfterEach
     @Transactional
     void cleanUp() {
-        entityManager.createQuery("DELETE FROM OutboxRecord").executeUpdate();
+        entityManager.createStatement("DELETE FROM OutboxRecord").execute();
     }
 
     @Test

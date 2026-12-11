@@ -16,18 +16,23 @@ dependencies {
 
     // testing
     testImplementation("io.quarkus:quarkus-micrometer")
-    testImplementation("io.quarkus:quarkus-junit5-internal")
+    testImplementation("io.quarkus:quarkus-junit-internal")
     testImplementation("io.quarkus:quarkus-hibernate-orm")
     testImplementation("io.quarkus:quarkus-jdbc-postgresql")
     testImplementation("io.quarkus:quarkus-flyway")
     testImplementation("org.flywaydb:flyway-database-postgresql")
     testImplementation("io.quarkus:quarkus-kafka-client")
     testImplementation("io.quarkus:quarkus-messaging-kafka")
-    testImplementation("io.smallrye.reactive:smallrye-reactive-messaging-in-memory")
+    testImplementation("io.smallrye.reactive:smallrye-reactive-messaging-testing")
     testImplementation("org.awaitility:awaitility")
 }
 
 // Maven Central requires a javadoc jar, but this module has only package-private classes
 tasks.withType<Javadoc> {
     options.memberLevel = JavadocMemberLevel.PACKAGE
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
 }

@@ -68,9 +68,9 @@ class MySqlDatabaseCompatibilityIntegrationTest extends OutboxRepositoryIntegrat
             assertFalse(locks.acquireOrRefreshLock("owner", timeout));
             locks.releaseLock("owner");
             assertFalse(locks.acquireOrRefreshLock("other", timeout));
-            QuarkusTransaction.requiringNew().run(() -> entityManager.createQuery(
+            QuarkusTransaction.requiringNew().run(() -> entityManager.createStatement(
                     "update OutboxLock set validUntil = :expired").setParameter("expired", Instant.now().minusSeconds(60))
-                    .executeUpdate());
+                    .execute());
             QuarkusTransaction.requiringNew().run(() -> {
                 assertTrue(locks.preventLockStealing("Owner"));
                 assertFalse(locks.acquireOrRefreshLock("other", timeout));

@@ -94,8 +94,8 @@ public class OutboxRepository {
     @Transactional
     public int deleteOutboxRecordByProcessedNotNullAndProcessedIsBefore(Instant deleteOlderThan) {
         return entityManager
-                .createQuery("DELETE FROM OutboxRecord o WHERE o.processed IS NOT NULL AND o.processed < :deleteOlderThan")
+                .createStatement("DELETE FROM OutboxRecord o WHERE o.processed IS NOT NULL AND o.processed < :deleteOlderThan")
                 .setParameter("deleteOlderThan", deleteOlderThan)
-                .executeUpdate();
+                .execute();
     }
 }

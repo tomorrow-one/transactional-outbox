@@ -15,8 +15,8 @@
  */
 package one.tomorrow.transactionaloutbox.model;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -64,12 +64,12 @@ public class OutboxRecord {
     static class MapConverter implements AttributeConverter<Map<String, String>, String> {
 
         private static final TypeReference<Map<String, String>> TYPE_REFERENCE = new TypeReference<>() {};
-        private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+        private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
 
         @Override
         public String convertToDatabaseColumn(Map<String, String> value) {
             try {
-                return value == null ? null : OBJECT_MAPPER.writeValueAsString(value);
+                return value == null ? null : JSON_MAPPER.writeValueAsString(value);
             } catch (Exception e) {
                 throw new PersistenceException("Failed to serialize value to JSON: " + value, e);
             }
@@ -78,7 +78,7 @@ public class OutboxRecord {
         @Override
         public Map<String, String> convertToEntityAttribute(String dbData) {
             try {
-                return dbData == null ? null : OBJECT_MAPPER.readValue(dbData, TYPE_REFERENCE);
+                return dbData == null ? null : JSON_MAPPER.readValue(dbData, TYPE_REFERENCE);
             } catch (Exception e) {
                 throw new PersistenceException("Failed to parse JSON string: " + dbData, e);
             }

@@ -76,7 +76,7 @@ class TransactionalOutboxExtensionProcessor {
             Capabilities capabilities,
             BuildProducer<AdditionalBeanBuildItem> additionalBeans
     ) {
-        // Always register the default/no-op TracingService (it is marked @DefaultBean)
+        // Always register the default/no-op TracingService (it is marked @Reserve)
         additionalBeans.produce(AdditionalBeanBuildItem.builder()
                 .addBeanClasses(NoopTracingServiceProducer.class)
                 .setUnremovable()

@@ -18,11 +18,12 @@ package one.tomorrow.transactionaloutbox.metrics.quarkus;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Reserve;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
 
 @ApplicationScoped
 public class NoopOutboxMetricsProducer {
-    @Produces @Singleton @DefaultBean
+    @Produces @Singleton @Reserve @Priority(0)
     public OutboxMetrics metrics() { return OutboxMetrics.NOOP; }
 }

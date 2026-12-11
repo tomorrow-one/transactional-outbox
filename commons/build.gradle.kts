@@ -2,9 +2,9 @@
 // the version is set in parent/root build.gradle.kts
 
 dependencies {
-    val springVersion = "7.0.10"
+    val springVersion = "7.1.0"
     val kafkaVersion = "4.4.0"
-    val springKafkaVersion = "4.1.2"
+    val springKafkaVersion = "4.2.0"
     val sl4jVersion = "2.0.20"
     val junitVersion = "6.1.3"
     val testcontainersVersion = "2.0.5"
@@ -36,7 +36,7 @@ dependencies {
     testFixturesApi("org.testcontainers:testcontainers-mysql:$testcontainersVersion")
     testFixturesImplementation("org.springframework:spring-jdbc:$springVersion")
     testFixturesRuntimeOnly("com.mysql:mysql-connector-j:26.10.0")
-    testFixturesRuntimeOnly("org.postgresql:postgresql:42.7.14")
+    testFixturesRuntimeOnly("org.postgresql:postgresql:42.7.15")
     testFixturesApi("org.testcontainers:testcontainers-kafka:$testcontainersVersion")
     testFixturesApi("org.testcontainers:testcontainers-toxiproxy:$testcontainersVersion")
 

@@ -6,14 +6,14 @@ tasks.withType<JavaCompile> {
 }
 
 dependencies {
-    val springVersion = "7.0.10"
+    val springVersion = "7.1.0"
     val kafkaVersion = "4.4.0"
     val testcontainersVersion = "2.0.5"
     val log4jVersion = "2.26.1"
 
     implementation("org.springframework:spring-context:$springVersion")
 
-    implementation(platform("org.springframework.data:spring-data-bom:2026.0.2"))
+    implementation(platform("org.springframework.data:spring-data-bom:2026.1.0"))
     implementation("org.springframework.data:spring-data-relational")
     implementation("org.springframework.data:spring-data-r2dbc")
     implementation("org.springframework:spring-r2dbc:$springVersion")
@@ -27,25 +27,25 @@ dependencies {
     implementation("org.apache.kafka:kafka-clients:$kafkaVersion")
     compileOnly("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
     "protobufSupportImplementation"("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
-    implementation("tools.jackson.core:jackson-databind:3.1.8")
+    implementation("tools.jackson.core:jackson-databind:3.3.0")
     implementation("org.slf4j:slf4j-api:2.0.20")
     implementation("jakarta.annotation:jakarta.annotation-api:3.0.0")
     api(project(":commons"))
-    implementation(platform("io.micrometer:micrometer-tracing-bom:1.7.2"))
+    implementation(platform("io.micrometer:micrometer-tracing-bom:1.8.0"))
     compileOnly("io.micrometer:micrometer-tracing")
     implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
     compileOnly("io.micrometer:micrometer-core")
     testImplementation("io.micrometer:micrometer-core")
 
-    testImplementation("org.mockito:mockito-core:5.23.0")
+    testImplementation("org.mockito:mockito-core:5.24.0")
 
     // testing
     testImplementation(testFixtures(project(":commons")))
     testImplementation("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
-    testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc:4.1.2") {
+    testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc:4.2.0") {
         exclude(group = "org.springframework.boot", module = "spring-boot-starter-logging")
     }
-    testImplementation("io.projectreactor:reactor-test:3.8.8")
+    testImplementation("io.projectreactor:reactor-test:3.9.0")
 
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
@@ -57,9 +57,9 @@ dependencies {
     testImplementation("io.r2dbc:r2dbc-pool:1.0.2.RELEASE")
     // update gson version to fix a conflict of toxiproxy dependency and spring GsonAutoConfiguration
     testRuntimeOnly("com.google.code.gson:gson:2.15.0")
-    testImplementation("org.postgresql:postgresql:42.7.14")
+    testImplementation("org.postgresql:postgresql:42.7.15")
     testRuntimeOnly("io.asyncer:r2dbc-mysql:1.4.3")
-    testImplementation("org.flywaydb:flyway-database-postgresql:13.12.2")
+    testImplementation("org.flywaydb:flyway-database-postgresql:13.13.0")
     testImplementation("org.flywaydb.flyway-test-extensions:flyway-spring-test:10.0.0")
     testImplementation("org.awaitility:awaitility:4.3.0")
     testImplementation("org.apache.logging.log4j:log4j-core:$log4jVersion")

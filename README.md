@@ -62,7 +62,8 @@ Depending on your application add one of the following libraries as dependency t
 
 | Spring Version | Spring Boot Version | outbox-kafka-spring Version | outbox-kafka-spring-reactive Version |
 |----------------|---------------------|-----------------------------|--------------------------------------|
-| 7.0.x          | 4.0.x               | 4.0.x                       | 4.0.x                                |
+| 7.1.x          | 4.2.x               | 4.2.x                       | 4.2.x                                |
+| 7.0.x          | 4.0.x - 4.1.x       | 4.0.x - 4.2.x               | 4.0.x - 4.2.x                        |
 | 6.2.x          | 3.4.x               | 3.5.x                       | 3.4.x                                |
 | 6.1.x          | 3.2.x - 3.3.x       | 3.3.x - 3.4.x               | 3.2.x - 3.3.x                        |
 | 6.0.x          | 3.1.x               | 2.0.x - 3.2.x               | 2.0.x - 3.1.x                        |
@@ -72,8 +73,8 @@ Depending on your application add one of the following libraries as dependency t
 
 | Quarkus Version | outbox-kafka-quarkus Version |
 |-----------------|------------------------------|
-| 3.40.x          | 1.0.1                        |
-| 3.33.x          | 1.0.0                        |
+| 3.40.x          | 1.1.x                        |
+| 3.33.x          | 1.0.x                        |
 
 ### Prepare Database
 

@@ -15,7 +15,8 @@
  */
 package one.tomorrow.transactionaloutbox.publisher;
 
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Reserve;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,7 +32,8 @@ import java.util.Map;
 import static org.apache.kafka.clients.producer.ProducerConfig.*;
 
 @ApplicationScoped
-@DefaultBean
+@Reserve
+@Priority(0)
 public class DefaultKafkaProducerFactory implements KafkaProducerMessagePublisherFactory.KafkaProducerFactory {
 
     private static final Logger logger = LoggerFactory.getLogger(DefaultKafkaProducerFactory.class);

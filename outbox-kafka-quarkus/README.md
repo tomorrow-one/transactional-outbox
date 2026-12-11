@@ -11,7 +11,7 @@ This module provides a Quarkus extension for the [Transactional Outbox Pattern](
 - **OpenTelemetry tracing support**: Automatic tracing integration when `quarkus-opentelemetry` is present
 - **Micrometer metrics support**: Publish metrics when `quarkus-micrometer` is present, optional backlog metrics
 - **Health checks**: Health checks ensure that the outbox is processed properly
-- **Test support**: The extension supports in-memory testing using Quarkus's SmallRye in-memory connectors
+- **Test support**: The extension supports in-memory testing using the SmallRye testing connector
 
 ## Installation
 
@@ -288,22 +288,24 @@ The health check implements intelligent stall detection:
 
 ### In-Memory Testing (Without Kafka)
 
-The extension supports in-memory testing using Quarkus's SmallRye in-memory connectors, allowing you to test your application without requiring a real Kafka instance. This is particularly useful for integration tests that also work with incoming / outgoing Kafka messages.
+The extension supports in-memory testing using the SmallRye testing connector (`smallrye-testing`, from `io.smallrye.reactive:smallrye-reactive-messaging-testing`), allowing you to test your application without requiring a real Kafka instance. This is particularly useful for integration tests that also work with incoming / outgoing Kafka messages.
 
 #### Setup for In-Memory Testing
 
-1. **Configure channels to use in-memory connector:**
+1. **Add the testing connector as test dependency:** `io.smallrye.reactive:smallrye-reactive-messaging-testing` (version managed by the Quarkus BOM; it replaces `smallrye-reactive-messaging-in-memory` since Quarkus 4).
+
+2. **Configure channels to use the testing connector:**
 
 ```properties
 # Test configuration (application-test.properties or test profile)
 quarkus.kafka.devservices.enabled=false
 
-# Configure outgoing channels to use in-memory connector
-mp.messaging.outgoing.my-channel.connector=smallrye-in-memory
+# Configure outgoing channels to use the testing connector
+mp.messaging.outgoing.my-channel.connector=smallrye-testing
 mp.messaging.outgoing.my-channel.topic=my-topic
 ```
 
-2. **Create an EmitterResolver implementation:**
+3. **Create an EmitterResolver implementation:**
 
 ```java
 @ApplicationScoped
@@ -322,7 +324,7 @@ public class TestEmitterResolver implements EmitterMessagePublisher.EmitterResol
 }
 ```
 
-3. **Write your test:**
+4. **Write your test:**
 
 ```java
 @QuarkusTest
@@ -332,14 +334,14 @@ public class OutboxInMemoryTest {
     OutboxService outboxService;
 
     @Inject
-    @Connector("smallrye-in-memory")
-    InMemoryConnector inMemoryConnector;
+    @Connector("smallrye-testing")
+    TestingConnector testingConnector;
 
-    private InMemorySink<byte[]> sink;
+    private TestOutgoing<byte[]> sink;
 
     @BeforeEach
     void setUp() {
-        sink = inMemoryConnector.sink("my-channel");
+        sink = testingConnector.outgoing("my-channel");
     }
 
     @Test
@@ -350,10 +352,10 @@ public class OutboxInMemoryTest {
 
         // Wait for message to be processed and published
         await().atMost(5, SECONDS)
-            .until(() -> sink.received(), hasSize(1));
+            .until(() -> sink.sent(), hasSize(1));
 
         // Verify the published message
-        Message<byte[]> message = sink.received().get(0);
+        Message<byte[]> message = sink.sent().get(0);
         assertEquals("test-message", new String(message.getPayload()));
         
         // Get Kafka metadata for key verification

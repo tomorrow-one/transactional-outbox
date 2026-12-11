@@ -19,8 +19,8 @@ import io.quarkus.test.QuarkusExtensionTest;
 import io.smallrye.mutiny.tuples.Tuple2;
 import io.smallrye.reactive.messaging.MutinyEmitter;
 import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
-import io.smallrye.reactive.messaging.memory.InMemoryConnector;
-import io.smallrye.reactive.messaging.memory.InMemorySink;
+import io.smallrye.reactive.messaging.memory.TestingConnector;
+import io.smallrye.reactive.messaging.memory.TestOutgoing;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
@@ -99,7 +99,7 @@ class TransactionalOutboxExtensionInMemoryTest {
             )
             .overrideConfigKey("quarkus.kafka.devservices.enabled", "false")
             // original
-            .overrideConfigKey("mp.messaging.outgoing.testTopic.connector", "smallrye-in-memory") // in production "smallrye-kafka"
+            .overrideConfigKey("mp.messaging.outgoing.testTopic.connector", "smallrye-testing") // in production "smallrye-kafka"
             .overrideConfigKey("mp.messaging.outgoing.testTopic.topic", TOPIC);
 
     @Inject
@@ -109,21 +109,21 @@ class TransactionalOutboxExtensionInMemoryTest {
     OutboxService outboxService;
 
     @Inject
-    @Connector("smallrye-in-memory")
-    InMemoryConnector inMemoryConnector;
+    @Connector("smallrye-testing")
+    TestingConnector testingConnector;
 
-    private InMemorySink<byte[]> testTopicSink;
+    private TestOutgoing<byte[]> testTopicSink;
 
     @BeforeEach
     void setUp() {
-        testTopicSink = inMemoryConnector.sink("testTopic");
+        testTopicSink = testingConnector.outgoing("testTopic");
     }
 
     @BeforeEach
     @AfterEach
     @Transactional
     void cleanUp() {
-        entityManager.createQuery("DELETE FROM OutboxRecord").executeUpdate();
+        entityManager.createStatement("DELETE FROM OutboxRecord").execute();
     }
 
     @Test
@@ -159,9 +159,9 @@ class TransactionalOutboxExtensionInMemoryTest {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <K, V> Tuple2<K, V> waitForNextMessage(InMemorySink<V> sink) {
+    private static <K, V> Tuple2<K, V> waitForNextMessage(TestOutgoing<V> sink) {
         List<? extends Message<V>> received =
-                await().atMost(5, SECONDS).until(sink::received, hasSize(1));
+                await().atMost(5, SECONDS).until(sink::sent, hasSize(1));
         Message<V> message = received.get(0);
         Optional<OutgoingKafkaRecordMetadata> metadata =
                 message.getMetadata(OutgoingKafkaRecordMetadata.class);

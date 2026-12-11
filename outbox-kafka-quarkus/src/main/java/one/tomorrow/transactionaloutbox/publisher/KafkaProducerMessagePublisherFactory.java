@@ -15,13 +15,15 @@
  */
 package one.tomorrow.transactionaloutbox.publisher;
 
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Reserve;
 import jakarta.enterprise.context.ApplicationScoped;
 import lombok.AllArgsConstructor;
 import org.apache.kafka.clients.producer.KafkaProducer;
 
 @ApplicationScoped
-@DefaultBean
+@Reserve
+@Priority(0)
 @AllArgsConstructor
 public class KafkaProducerMessagePublisherFactory implements MessagePublisherFactory {
 

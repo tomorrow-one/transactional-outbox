@@ -21,8 +21,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.smallrye.mutiny.tuples.Tuple2;
 import io.smallrye.reactive.messaging.MutinyEmitter;
 import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
-import io.smallrye.reactive.messaging.memory.InMemoryConnector;
-import io.smallrye.reactive.messaging.memory.InMemorySink;
+import io.smallrye.reactive.messaging.memory.TestingConnector;
+import io.smallrye.reactive.messaging.memory.TestOutgoing;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -102,11 +102,11 @@ public class OutboxProcessorInMemoryIntegrationTest implements QuarkusTestProfil
     MessagePublisherFactory publisherFactory;
 
     @Inject
-    @Connector("smallrye-in-memory")
-    InMemoryConnector inMemoryConnector;
+    @Connector("smallrye-testing")
+    TestingConnector testingConnector;
 
-    private InMemorySink<byte[]> channel1Sink;
-    private InMemorySink<byte[]> channel2Sink;
+    private TestOutgoing<byte[]> channel1Sink;
+    private TestOutgoing<byte[]> channel2Sink;
 
     private OutboxProcessor testee;
 
@@ -122,17 +122,17 @@ public class OutboxProcessorInMemoryIntegrationTest implements QuarkusTestProfil
                 "quarkus.kafka.devservices.enabled", "false",
                 "kafka.bootstrap.servers", "", // ensure that this is not set
                 // outgoing channel config
-                "mp.messaging.outgoing.channel1.connector", "smallrye-in-memory",
+                "mp.messaging.outgoing.channel1.connector", "smallrye-testing",
                 "mp.messaging.outgoing.channel1.topic", TOPIC_1,
-                "mp.messaging.outgoing.channel2.connector", "smallrye-in-memory",
+                "mp.messaging.outgoing.channel2.connector", "smallrye-testing",
                 "mp.messaging.outgoing.channel2.topic", TOPIC_2
         );
     }
 
     @BeforeEach
     void setUp() {
-        channel1Sink = inMemoryConnector.sink("channel1");
-        channel2Sink = inMemoryConnector.sink("channel2");
+        channel1Sink = testingConnector.outgoing("channel1");
+        channel2Sink = testingConnector.outgoing("channel2");
     }
 
     @BeforeEach
@@ -142,7 +142,7 @@ public class OutboxProcessorInMemoryIntegrationTest implements QuarkusTestProfil
         if (outboxLock != null && !outboxLock.getOwnerId().equals(LOCK_OWNER_ID)) {
             entityManager.remove(outboxLock);
         }
-        entityManager.createQuery("DELETE FROM OutboxRecord").executeUpdate();
+        entityManager.createStatement("DELETE FROM OutboxRecord").execute();
     }
 
     @AfterEach
@@ -181,9 +181,9 @@ public class OutboxProcessorInMemoryIntegrationTest implements QuarkusTestProfil
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <K, V> Tuple2<K, V> waitForNextMessage(InMemorySink<V> sink) {
+    private static <K, V> Tuple2<K, V> waitForNextMessage(TestOutgoing<V> sink) {
         List<? extends Message<V>> received =
-                await().atMost(10, SECONDS).until(sink::received, hasSize(1));
+                await().atMost(10, SECONDS).until(sink::sent, hasSize(1));
         Message<V> message = received.get(0);
         Optional<OutgoingKafkaRecordMetadata> metadata =
                 message.getMetadata(OutgoingKafkaRecordMetadata.class);

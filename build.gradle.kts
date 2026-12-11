@@ -5,8 +5,8 @@ import org.jreleaser.model.Active.*
 project(":commons").version = "3.2.1-SNAPSHOT"
 project(":outbox-kafka-spring").version = "4.2.1-SNAPSHOT"
 project(":outbox-kafka-spring-reactive").version = "4.2.1-SNAPSHOT"
-project(":outbox-kafka-quarkus").version = "1.1.1-SNAPSHOT"
-project(":outbox-kafka-quarkus-deployment").version = "1.1.1-SNAPSHOT"
+project(":outbox-kafka-quarkus").version = "2.0.0-SNAPSHOT"
+project(":outbox-kafka-quarkus-deployment").version = "2.0.0-SNAPSHOT"
 
 plugins {
     id("java-library")
@@ -16,14 +16,14 @@ plugins {
     id("maven-publish")
     id("org.jreleaser") version "1.27.0"
     id("jacoco")
-    id("io.quarkus.extension") version "3.40.1.2" apply false
-    id("io.quarkus") version "3.40.1.2" apply false
+    id("io.quarkus.extension") version "4.0.1" apply false
+    id("io.quarkus") version "4.0.1" apply false
 }
 
 group = "one.tomorrow.transactional-outbox"
 
 extra["protobufVersion"] = "3.25.5"
-extra["quarkusVersion"] = "3.40.1.2"
+extra["quarkusVersion"] = "4.0.1"
 
 // disable JReleaser on root level
 jreleaser {

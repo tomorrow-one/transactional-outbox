@@ -73,8 +73,11 @@ Depending on your application add one of the following libraries as dependency t
 
 | Quarkus Version | outbox-kafka-quarkus Version |
 |-----------------|------------------------------|
+| 4.0.x           | 2.0.x                        |
 | 3.40.x          | 1.1.x                        |
 | 3.33.x          | 1.0.x                        |
+
+Like Quarkus 4, `outbox-kafka-quarkus` 2.x requires Java 21 or newer.
 
 ### Prepare Database
 

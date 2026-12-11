@@ -55,8 +55,8 @@ class OutboxServiceIntegrationTest {
     @Transactional
     void cleanUp() {
         entityManager
-                .createQuery("DELETE FROM OutboxRecord")
-                .executeUpdate();
+                .createStatement("DELETE FROM OutboxRecord")
+                .execute();
     }
 
     @Test

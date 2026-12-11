@@ -21,7 +21,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
 
 /**
- * Not a {@code @DefaultBean}, so an application with Micrometer that provides its own
+ * Not a {@code @Reserve} bean, so an application with Micrometer that provides its own
  * {@link OutboxMetrics} bean gets an ambiguous dependency. To override, exclude this bean
  * (e.g. via {@code quarkus.arc.exclude-types}) rather than adding another producer for the
  * same type.

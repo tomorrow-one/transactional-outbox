@@ -110,8 +110,8 @@ public class ConcurrentOutboxProcessorsIntegrationTest implements QuarkusTestPro
     @Transactional
     void cleanUp() {
         entityManager
-                .createQuery("DELETE FROM OutboxRecord")
-                .executeUpdate();
+                .createStatement("DELETE FROM OutboxRecord")
+                .execute();
     }
 
     @AfterEach

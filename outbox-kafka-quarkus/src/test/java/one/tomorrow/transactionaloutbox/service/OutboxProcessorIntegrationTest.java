@@ -121,8 +121,8 @@ public class OutboxProcessorIntegrationTest implements QuarkusTestProfile, Traci
     @Transactional
     void cleanUp() {
         entityManager
-                .createQuery("DELETE FROM OutboxRecord")
-                .executeUpdate();
+                .createStatement("DELETE FROM OutboxRecord")
+                .execute();
         // Clear spans from previous test runs
         spanExporter.reset();
     }

@@ -33,7 +33,7 @@ dependencies {
     api(project(":commons"))
     implementation(platform("io.micrometer:micrometer-tracing-bom:1.8.0"))
     compileOnly("io.micrometer:micrometer-tracing")
-    implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
+    implementation(platform("io.micrometer:micrometer-bom:1.18.0"))
     compileOnly("io.micrometer:micrometer-core")
     testImplementation("io.micrometer:micrometer-core")
 

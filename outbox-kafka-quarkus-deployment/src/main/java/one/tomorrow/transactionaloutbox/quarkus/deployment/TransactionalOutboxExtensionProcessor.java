@@ -18,6 +18,10 @@ package one.tomorrow.transactionaloutbox.quarkus.deployment;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.Capability;
+import io.quarkus.deployment.metrics.MetricsCapabilityBuildItem;
+import io.quarkus.arc.deployment.ExcludedTypeBuildItem;
+import io.quarkus.runtime.metrics.MetricsFactory;
+import java.util.Optional;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
@@ -84,6 +88,23 @@ class TransactionalOutboxExtensionProcessor {
                     .addBeanClass(OpenTelemetryTracingServiceProducer.class)
                     .setUnremovable()
                     .build());
+        }
+    }
+
+    @BuildStep
+    void registerMetricsBeans(Optional<MetricsCapabilityBuildItem> metricsCapability,
+            BuildProducer<AdditionalBeanBuildItem> additionalBeans,
+            BuildProducer<ExcludedTypeBuildItem> excludedTypes) {
+        additionalBeans.produce(AdditionalBeanBuildItem.builder()
+                .addBeanClass(one.tomorrow.transactionaloutbox.metrics.quarkus.NoopOutboxMetricsProducer.class)
+                .setUnremovable().build());
+        if (metricsCapability.map(item -> item.metricsSupported(MetricsFactory.MICROMETER)).orElse(false)) {
+            additionalBeans.produce(AdditionalBeanBuildItem.builder()
+                    .addBeanClass(one.tomorrow.transactionaloutbox.metrics.quarkus.MicrometerOutboxMetricsProducer.class)
+                    .setUnremovable().build());
+        } else {
+            excludedTypes.produce(new ExcludedTypeBuildItem(
+                    "one.tomorrow.transactionaloutbox.metrics.quarkus.MicrometerOutboxMetricsProducer"));
         }
     }
 

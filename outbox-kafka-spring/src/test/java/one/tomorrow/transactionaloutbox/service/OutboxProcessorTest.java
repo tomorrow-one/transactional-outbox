@@ -18,6 +18,8 @@ package one.tomorrow.transactionaloutbox.service;
 import one.tomorrow.transactionaloutbox.model.OutboxRecord;
 import one.tomorrow.transactionaloutbox.repository.OutboxRepository;
 import one.tomorrow.transactionaloutbox.service.OutboxProcessor.KafkaProducerFactory;
+import one.tomorrow.transactionaloutbox.tracing.TracingService;
+import one.tomorrow.transactionaloutbox.tracing.TracingService.TraceOutboxRecordProcessingResult;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -36,11 +38,13 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.lang.Thread.sleep;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
@@ -62,7 +66,24 @@ public class OutboxProcessorTest {
     private final Future<RecordMetadata> future1 = mock(Future.class);
     private final Future<RecordMetadata> future2 = mock(Future.class);
 
+    private final AtomicInteger successfulPublishes = new AtomicInteger();
+    private final AtomicInteger failedPublishes = new AtomicInteger();
+    private final one.tomorrow.transactionaloutbox.metrics.OutboxMetrics metrics =
+            new one.tomorrow.transactionaloutbox.metrics.OutboxMetrics() {
+                public ProcessorMetrics bind(String source) {
+                    return new ProcessorMetrics() {
+                        public boolean enabled() { return true; }
+                        public Attempt startPublish() {
+                            return success -> (success ? successfulPublishes : failedPublishes).incrementAndGet();
+                        }
+                    };
+                }
+            };
     private OutboxProcessor processor;
+
+    @org.junit.jupiter.api.AfterEach
+    void closeProcessor() { processor.close(); }
+
 
     @BeforeEach
     public void setup() {
@@ -79,7 +100,7 @@ public class OutboxProcessorTest {
                 Duration.ZERO,
                 "lockOwnerId",
                 "eventSource",
-                beanFactory);
+                null, null, beanFactory, metrics);
 
         when(record1.getId()).thenReturn(1L);
         when(record1.getKey()).thenReturn("r1");
@@ -145,6 +166,129 @@ public class OutboxProcessorTest {
 
         verify(repository, never()).updateProcessed(eq(record1.getId()), any());
         verify(repository).updateProcessed(eq(record2.getId()), any());
+        assertEquals(1, successfulPublishes.get());
+        assertEquals(1, failedPublishes.get());
+    }
+
+    /* The first cleanup run has initial delay 0. If the cleanup schedule is set up before lock
+     * acquisition even starts, that first run races the (slow) initial lock acquisition and
+     * finds active == false, so it's skipped until the next interval.
+     *
+     * The initial lock acquisition is held open on a latch so the test controls precisely when
+     * it completes, instead of racing real sleeps against the scheduler. */
+    @Test
+    public void cleanupShouldRunShortlyAfterTheInitialLockAcquisitionCompletes() throws InterruptedException {
+        processor.close();
+
+        OutboxLockService lockService = mock(OutboxLockService.class);
+        when(lockService.getLockTimeout()).thenReturn(Duration.ofSeconds(10));
+        when(lockService.runWithLock(anyString(), any())).thenReturn(true);
+
+        CountDownLatch acquisitionStarted = new CountDownLatch(1);
+        CountDownLatch releaseAcquisition = new CountDownLatch(1);
+        when(lockService.acquireOrRefreshLock(anyString())).thenAnswer(invocation -> {
+            acquisitionStarted.countDown();
+            releaseAcquisition.await(5, TimeUnit.SECONDS);
+            return true;
+        });
+        when(beanFactory.initializeBean(any(), anyString())).thenReturn(lockService);
+
+        CountDownLatch cleanupRan = new CountDownLatch(1);
+        when(repository.deleteOutboxRecordByProcessedNotNullAndProcessedIsBefore(any()))
+                .thenAnswer(invocation -> {
+                    cleanupRan.countDown();
+                    return null;
+                });
+
+        OutboxProcessor.CleanupSettings cleanupSettings = OutboxProcessor.CleanupSettings.builder()
+                .interval(Duration.ofMillis(500))
+                .retention(Duration.ZERO)
+                .build();
+
+        Thread constructorThread = new Thread(() -> processor = new OutboxProcessor(
+                repository, producerFactory, Duration.ofMillis(50), Duration.ofSeconds(10),
+                "lockOwnerId", "eventSource", cleanupSettings, null, beanFactory, metrics));
+        constructorThread.start();
+
+        assertTrue(acquisitionStarted.await(2, TimeUnit.SECONDS), "lock acquisition never started");
+        // give a wasted initial cleanup tick (the bug) a window to fire while acquisition is
+        // still pending, before we let the acquisition complete.
+        sleep(100);
+        releaseAcquisition.countDown();
+
+        assertTrue(cleanupRan.await(150, TimeUnit.MILLISECONDS),
+                "cleanup's first run (initial delay 0) must be scheduled only after the initial" +
+                        " lock acquisition completes, not race it and get skipped until the next" +
+                        " 500ms interval");
+        constructorThread.join(2000);
+    }
+
+    /* If a later lock refresh fails transiently (e.g. a DB blip), this instance may still own
+     * the lock in the database. close() must still try to release it, so another replica does
+     * not have to wait out the full lock timeout. */
+    @Test
+    public void closeShouldReleaseLockEvenWhenNotCurrentlyActive() {
+        processor.close();
+
+        OutboxLockService lockService = mock(OutboxLockService.class);
+        when(lockService.getLockTimeout()).thenReturn(Duration.ZERO);
+        when(lockService.acquireOrRefreshLock(anyString()))
+                .thenThrow(new RuntimeException("transient db failure"));
+        when(beanFactory.initializeBean(any(), anyString())).thenReturn(lockService);
+
+        processor = new OutboxProcessor(
+                repository, producerFactory, Duration.ZERO, Duration.ZERO,
+                "lockOwnerId", "eventSource", null, null, beanFactory, metrics);
+
+        processor.close();
+
+        verify(lockService).releaseLock("lockOwnerId");
+    }
+
+    /* Metrics must be bound only after every fallible construction step (bean lookup, producer
+     * creation): otherwise a gauge is left registered for an attempt that never produced a
+     * working processor, and Micrometer would keep returning that orphaned gauge on a retry
+     * with the same registry and source. */
+    @Test
+    public void metricsAreNotBoundWhenProducerCreationFails() {
+        processor.close();
+
+        when(producerFactory.createKafkaProducer()).thenThrow(new RuntimeException("broker unreachable"));
+
+        one.tomorrow.transactionaloutbox.metrics.OutboxMetrics metricsSpy =
+                mock(one.tomorrow.transactionaloutbox.metrics.OutboxMetrics.class);
+
+        assertThrows(RuntimeException.class, () -> new OutboxProcessor(
+                repository, producerFactory, Duration.ZERO, Duration.ZERO,
+                "lockOwnerId", "eventSource", null, null, beanFactory, metricsSpy));
+
+        verify(metricsSpy, never()).bind(any());
+    }
+
+    /* As the send fails synchronously, the callback is never invoked, so without an explicit
+     * publishFailed(e) the span started by traceOutboxRecordProcessing would never finish. */
+    @Test
+    public void processOutboxFinishesTracingWhenPublishThrowsSynchronously() {
+        processor.close();
+
+        TracingService tracingService = mock(TracingService.class);
+        TraceOutboxRecordProcessingResult tracingResult = mock(TraceOutboxRecordProcessingResult.class);
+        when(tracingService.traceOutboxRecordProcessing(any())).thenReturn(tracingResult);
+
+        OutboxLockService lockService = mock(OutboxLockService.class);
+        when(lockService.getLockTimeout()).thenReturn(Duration.ZERO);
+        when(beanFactory.initializeBean(any(), anyString())).thenReturn(lockService);
+
+        processor = new OutboxProcessor(
+                repository, producerFactory, Duration.ZERO, Duration.ZERO,
+                "lockOwnerId", "eventSource", null, tracingService, beanFactory, metrics);
+
+        when(repository.getUnprocessedRecords(anyInt())).thenReturn(List.of(record1));
+        when(producer.send(any(), any())).thenThrow(new RuntimeException("broker rejected record"));
+
+        assertThrows(RuntimeException.class, processor::processOutbox);
+
+        verify(tracingResult).publishFailed(any());
     }
 
     /* Verifies that a batch failing because the processor got closed meanwhile does not leak a new producer */

@@ -359,6 +359,132 @@ With the implementation for micrometer-tracing we rely on the related config btw
 
 You might also want to check the [Spring Boot docs for tracing](https://javadoc.io/static/io.micrometer/micrometer-tracing/1.5.0-M3/io/micrometer/tracing/propagation/Propagator.html#extract(java.lang.Object,io.micrometer.tracing.propagation.Propagator.Getter)).
 
+### Metrics (optional)
+
+Metrics work with PostgreSQL and MySQL without a schema migration. The `OutboxMetrics`
+SPI lives in `commons`. Each framework module includes an optional Micrometer adapter,
+following its tracing integration. No separate metrics artifact is needed. Micrometer is
+an optional compile-time dependency; the application supplies its registry and exporter.
+
+| Meter | Meaning |
+|-------|---------|
+| `outbox.pending` | Unprocessed records, counted up to the backlog count limit (default 10,000, see [Backlog sampling](#backlog-sampling)); a value at the limit means at least that many records |
+| `outbox.oldest.pending.age` | Age in seconds of the first unprocessed record in ID order; zero for an empty outbox |
+| `outbox.processor.active` | 1 if this processor believes it holds the processing lock, otherwise 0 |
+| `outbox.publish.duration` | Timer with `outcome=success` or `outcome=failure`; its count is the number of publishing attempts |
+| `outbox.publish.failures` | Number of failed publishing attempts |
+
+Publishing success means that Kafka acknowledged the send. It does not mean the subsequent
+`processed` database update succeeded, nor that a consumer handled the event. A retry is a new
+attempt and is counted again. Quarkus measures until the processor observes the publisher's
+future completion, which can include time awaiting earlier records in the batch.
+
+The processor derives the `source` tag from `eventSource`. Use a distinct event source for each
+independent processor sharing a registry. Tags do not include event IDs or message keys.
+
+For Spring JDBC and Spring Reactive, inject `OutboxMetrics` into your processor bean factory,
+just as you inject `TracingService`. Component scanning selects the Micrometer adapter when
+Micrometer is on the classpath. Without a `MeterRegistry`, the adapter uses no-op instrumentation.
+Existing constructors without `OutboxMetrics` retain their no-op behavior. Passing the injected
+metrics bean enables publish timers and the active gauge without database polling.
+
+#### Backlog sampling
+
+The backlog gauges (`outbox.pending`, `outbox.oldest.pending.age`) are sampled by querying the
+database, therefore backlog sampling is opt-in. For Spring JDBC and Spring Reactive, pass
+`BacklogSettings` to enable it: `new BacklogSettings(interval)` uses the default count limit of
+10,000, `new BacklogSettings(interval, countLimit)` accepts a custom positive limit.
+
+```java
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+
+// Spring JDBC processor bean factory
+return new OutboxProcessor(repository, producerFactory, processingInterval,
+        outboxLockTimeout, lockOwnerId, eventSource, cleanupSettings,
+        tracingService, beanFactory, outboxMetrics,
+        new BacklogSettings(Duration.ofSeconds(10)));
+```
+
+```java
+// Spring Reactive processor bean factory
+return new OutboxProcessor(repository, lockService, producerFactory, processingInterval,
+        outboxLockTimeout, lockOwnerId, eventSource, 100, cleanupSettings,
+        tracingService, outboxMetrics, new BacklogSettings(Duration.ofSeconds(10)));
+```
+
+For Quarkus, the extension registers the Micrometer producer when the Micrometer capability
+is present. Otherwise it supplies a default no-op bean. No application CDI producer is required.
+Publish timers and the active gauge are enabled automatically with Micrometer. To enable backlog
+sampling, configure:
+
+```properties
+one.tomorrow.transactional-outbox.metrics.backlog.interval=PT10S
+one.tomorrow.transactional-outbox.metrics.backlog.count-limit=10000
+```
+
+The count limit bounds the cost of the pending count query. Counting unprocessed records takes
+time proportional to their number, so an unbounded count gets expensive exactly when a backlog
+builds up. The query therefore counts at most `countLimit` records. If `outbox.pending` equals the
+limit, at least that many records are pending, possibly many more. Choose a limit above the
+thresholds you alert on. The oldest pending age is not affected by the limit.
+
+Only the active lock holder samples the backlog. It registers backlog gauges on lock acquisition
+and removes them when it observes lock loss. Inactive replicas expose no backlog series, so they
+do not introduce `NaN` into aggregations. The active processor reports `NaN` until its first sample
+or after a failed query. An empty outbox reports zero. Each sample uses a bounded count and an
+indexed lookup of the first pending ID. The age follows processing order, which may differ from
+the minimum creation timestamp if timestamps and IDs are out of order.
+
+Backlog sampling runs on a separate daemon thread with at most one query in flight per processor,
+including across lock handovers. Reactive queries remain asynchronous. Configure database/driver
+query timeouts; a stuck query is not replaced with overlapping queries. Scraping gauges does not
+query the database. Shutdown stops sampling and removes the processor's gauges. Counters and
+timers remain as cumulative history. Metric callback exceptions are isolated from publishing.
+
+For Prometheus, aggregate replicas of the **same outbox** with `max` for backlog and age:
+
+```promql
+max by (job, source) (outbox_pending)
+max by (job, source) (outbox_oldest_pending_age_seconds)
+sum by (job, source) (outbox_processor_active)
+```
+
+During handover, the old holder may continue reporting until its next lock refresh. `max` avoids
+double-counting during that overlap. Summing ages is not meaningful. There can also be short gaps
+with no backlog series. Use an alert's `for:` duration to tolerate handover gaps; use
+`absent(outbox_pending{job="my-service", source="my-source"})` to detect a missing series where
+backlog sampling is enabled. Group by any additional labels needed to separate independent outboxes.
+
+The active sum should be 1 for an enabled outbox. A sustained value of 0 means no replica believes
+it holds the lock; a value above 1 means multiple replicas do. Use `for:` on these alerts as well.
+Exposing the registry through a Prometheus endpoint or another exporter remains the application's
+responsibility.
+
+#### Using a custom `OutboxMetrics` implementation
+
+Instead of the Micrometer adapter you can provide your own `OutboxMetrics` implementation.
+
+- **Spring JDBC / Spring Reactive:** pass your implementation to the `OutboxProcessor` constructor
+  instead of the injected bean. Don't declare it as an additional `@Primary` bean, since the
+  Micrometer adapter is already registered as `@Primary` when Micrometer is on the classpath.
+- **Quarkus:** with Micrometer present, the extension's `OutboxMetrics` producer is not a default
+  bean, so an additional producer of your own leads to an ambiguous dependency. Exclude the
+  extension's producer and provide your own:
+
+  ```properties
+  quarkus.arc.exclude-types=one.tomorrow.transactionaloutbox.metrics.quarkus.MicrometerOutboxMetricsProducer
+  ```
+
+  ```java
+  public class OutboxMetricsProducer {
+      @Produces @Singleton
+      OutboxMetrics outboxMetrics() { return new MyOutboxMetrics(); }
+  }
+  ```
+
+  Without Micrometer, your producer simply replaces the extension's no-op default bean.
+
 ### How-To re-publish a message
 
 In some cases, you need to re-publish a message. One example is when the consumer had an error on their side and fixed it now, then they still need the missed messages and had also had no DLT in place. For this, you can follow these steps:

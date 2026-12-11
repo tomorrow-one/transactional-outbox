@@ -451,6 +451,30 @@ it holds the lock; a value above 1 means multiple replicas do. Use `for:` on the
 Exposing the registry through a Prometheus endpoint or another exporter remains the application's
 responsibility.
 
+#### Using a custom `OutboxMetrics` implementation
+
+Instead of the Micrometer adapter you can provide your own `OutboxMetrics` implementation.
+
+- **Spring JDBC / Spring Reactive:** pass your implementation to the `OutboxProcessor` constructor
+  instead of the injected bean. Don't declare it as an additional `@Primary` bean, since the
+  Micrometer adapter is already registered as `@Primary` when Micrometer is on the classpath.
+- **Quarkus:** with Micrometer present, the extension's `OutboxMetrics` producer is not a default
+  bean, so an additional producer of your own leads to an ambiguous dependency. Exclude the
+  extension's producer and provide your own:
+
+  ```properties
+  quarkus.arc.exclude-types=one.tomorrow.transactionaloutbox.metrics.quarkus.MicrometerOutboxMetricsProducer
+  ```
+
+  ```java
+  public class OutboxMetricsProducer {
+      @Produces @Singleton
+      OutboxMetrics outboxMetrics() { return new MyOutboxMetrics(); }
+  }
+  ```
+
+  Without Micrometer, your producer simply replaces the extension's no-op default bean.
+
 ### How-To re-publish a message
 
 In some cases, you need to re-publish a message. One example is when the consumer had an error on their side and fixed it now, then they still need the missed messages and had also had no DLT in place. For this, you can follow these steps:

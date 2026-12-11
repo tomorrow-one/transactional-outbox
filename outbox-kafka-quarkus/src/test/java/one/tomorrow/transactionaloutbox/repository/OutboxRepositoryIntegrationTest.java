@@ -121,6 +121,42 @@ class OutboxRepositoryIntegrationTest {
         assertTrue(outboxRecordExists(shouldBeKeptAsNotProcessed.getId()));
     }
 
+    @Test
+    @Transactional
+    void pendingMetricsExcludeProcessedRecords() {
+        assertEquals(0, repository.getPendingMetrics(10000).count());
+        assertNull(repository.getPendingMetrics(10000).firstCreated());
+        OutboxRecord pending = newRecord(null, "topic", "key", "value", Collections.emptyMap());
+        repository.persist(pending);
+        repository.persist(newRecord(Instant.now(), "topic", "key", "value", Collections.emptyMap()));
+        entityManager.flush();
+        assertEquals(1, repository.getPendingMetrics(10000).count());
+        assertNotNull(repository.getPendingMetrics(10000).firstCreated());
+        var sampled = repository.getPendingMetrics(10000).firstCreated();
+        assertTrue(Duration.between(pending.getCreated(), sampled).abs().compareTo(Duration.ofMillis(1)) < 0,
+                () -> "Entity created=" + pending.getCreated() + ", sampled=" + sampled);
+    }
+
+    @Test
+    @Transactional
+    void boundsCountAndUsesProcessingOrder() {
+        OutboxRecord first = newRecord(null, "topic", "key", "value", Collections.emptyMap());
+        OutboxRecord second = newRecord(null, "topic", "key", "value", Collections.emptyMap());
+        repository.persist(first);
+        repository.persist(second);
+        repository.persist(newRecord(null, "topic", "key", "value", Collections.emptyMap()));
+        entityManager.flush();
+        entityManager.createNativeQuery("update outbox_kafka set created = :created where id = :id")
+                .setParameter("created", first.getCreated().minusSeconds(60))
+                .setParameter("id", second.getId()).executeUpdate();
+        var pending = repository.getPendingMetrics(2);
+        assertEquals(2, pending.count());
+        assertTrue(Duration.between(first.getCreated(), pending.firstCreated()).abs()
+                .compareTo(Duration.ofMillis(1)) < 0);
+        assertEquals(3, repository.getPendingMetrics(4).count());
+        assertThrows(IllegalArgumentException.class, () -> repository.getPendingMetrics(0));
+    }
+
     private boolean outboxRecordExists(Long id) {
         Long result = (Long) entityManager.createQuery("select count(*) from OutboxRecord o where o.id=:id")
                 .setParameter("id", id)

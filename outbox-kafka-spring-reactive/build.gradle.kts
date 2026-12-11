@@ -30,9 +30,14 @@ dependencies {
     implementation("tools.jackson.core:jackson-databind:3.3.0")
     implementation("org.slf4j:slf4j-api:2.0.20")
     implementation("jakarta.annotation:jakarta.annotation-api:3.0.0")
-    implementation(project(":commons"))
+    api(project(":commons"))
     implementation(platform("io.micrometer:micrometer-tracing-bom:1.8.0"))
     compileOnly("io.micrometer:micrometer-tracing")
+    implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
+    compileOnly("io.micrometer:micrometer-core")
+    testImplementation("io.micrometer:micrometer-core")
+
+    testImplementation("org.mockito:mockito-core:5.24.0")
 
     // testing
     testImplementation(testFixtures(project(":commons")))

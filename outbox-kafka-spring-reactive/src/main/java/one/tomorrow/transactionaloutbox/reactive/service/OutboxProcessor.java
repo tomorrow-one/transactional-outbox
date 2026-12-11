@@ -17,6 +17,9 @@ package one.tomorrow.transactionaloutbox.reactive.service;
 
 import lombok.Builder;
 import lombok.Getter;
+import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSampler;
 import lombok.Value;
 import one.tomorrow.transactionaloutbox.commons.Longs;
 import one.tomorrow.transactionaloutbox.reactive.model.OutboxRecord;
@@ -80,9 +83,12 @@ public class OutboxProcessor {
     private final byte[] eventSource;
     private final int batchSize;
     private final TracingService tracingService;
+    private final OutboxMetrics.ProcessorMetrics metrics;
+    private final BacklogSampler backlogSampler;
     private KafkaProducer<String, byte[]> producer;
     @Getter
-    private boolean active;
+    private volatile boolean active;
+    private volatile boolean closed;
     private Instant lastLockAckquisitionAttempt;
 
     private ScheduledFuture<?> schedule;
@@ -123,6 +129,35 @@ public class OutboxProcessor {
             int batchSize,
             CleanupSettings cleanupSettings,
             TracingService tracingService) {
+        this(repository, lockService, producerFactory, processingInterval, lockTimeout, lockOwnerId,
+                eventSource, batchSize, cleanupSettings, tracingService, OutboxMetrics.NOOP);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            OutboxLockService lockService,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            int batchSize,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService, OutboxMetrics metrics) {
+        this(repository, lockService, producerFactory, processingInterval, lockTimeout, lockOwnerId, eventSource, batchSize, cleanupSettings, tracingService, metrics, null);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            OutboxLockService lockService,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            int batchSize,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService, OutboxMetrics metrics, BacklogSettings backlogSettings) {
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -138,9 +173,20 @@ public class OutboxProcessor {
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
-        tryLockAcquisition();
+        // Bind after producer creation above, the one fallible step here: if it throws, no
+        // gauge is left registered for a construction attempt that never produced a working
+        // processor (Micrometer would otherwise keep returning that orphaned gauge on a retry
+        // with the same registry and source).
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> repository.getPendingMetrics(backlogSettings.countLimit()).toFuture());
 
         cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
+        // Must stay the last statement: it starts lock acquisition and, through setActive(),
+        // backlog sampling on another thread. Both must only begin once every field above is
+        // assigned. A container @PostConstruct hook would not do instead, since callers may
+        // construct this processor directly, without a Spring context.
+        tryLockAcquisition();
     }
 
     /** Register a callback that's invoked before a producer is closed. */
@@ -197,7 +243,11 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public void close() {
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        setActive(false);
+        backlogSampler.close();
         logger.info("Stopping OutboxProcessor.");
         if (schedule != null)
             schedule.cancel(false);
@@ -213,12 +263,19 @@ public class OutboxProcessor {
     }
 
     private void tryLockAcquisition() {
+        if (closed) return;
         boolean originalActive = active;
         logger.debug("{} trying to acquire outbox lock", lockOwnerId);
 
         lockService.acquireOrRefreshLock(lockOwnerId, lockTimeout, active)
                 .doOnNext(acquiredOrRefreshedLock -> {
-                    this.active = acquiredOrRefreshedLock;
+                    synchronized (this) {
+                        if (closed) {
+                            if (acquiredOrRefreshedLock) lockService.releaseLock(lockOwnerId).subscribe();
+                            return;
+                        }
+                        setActive(acquiredOrRefreshedLock);
+                    }
                     lastLockAckquisitionAttempt = now();
                     if (acquiredOrRefreshedLock) {
                         if (originalActive)
@@ -232,12 +289,19 @@ public class OutboxProcessor {
                         scheduleTryLockAcquisition();
                     }
                 }).doOnError(e -> {
+                    setActive(false);
                     logger.warn("Failed trying to acquire outbox lock, trying again in {}", lockTimeout, e);
                     scheduleTryLockAcquisition();
                 }).subscribe();
     }
 
+    private synchronized void setActive(boolean value) {
+        active = value && !closed;
+        backlogSampler.activeChanged(active);
+    }
+
     private void processOutboxWithLock() {
+        if (closed) return;
         if (!active) {
             logger.warn("processOutbox must only be run when in active state");
             scheduleTryLockAcquisition();
@@ -261,7 +325,7 @@ public class OutboxProcessor {
                 ))
                 .onErrorResume(e -> {
                     logger.warn("Failed to run with lock, trying to acquire lock in {} ms", lockTimeout.toMillis(), e);
-                    active = false;
+                    setActive(false);
                     scheduleTryLockAcquisition();
                     return Mono.empty();
                 })
@@ -270,7 +334,7 @@ public class OutboxProcessor {
                         scheduleProcessing();
                     } else {
                         logger.info("Lock was lost, changing to inactive, now trying to acquire lock in {} ms", lockTimeout.toMillis());
-                        active = false;
+                        setActive(false);
                         scheduleTryLockAcquisition();
                     }
                 }).subscribe();
@@ -289,16 +353,25 @@ public class OutboxProcessor {
         return Mono.create(monoSink -> {
             TraceOutboxRecordProcessingResult tracingResult = tracingService.traceOutboxRecordProcessing(outboxRecord);
             ProducerRecord<String, byte[]> producerRecord = toProducerRecord(outboxRecord, tracingResult.getHeaders());
-            producer.send(producerRecord, (metadata, exception) -> {
-                if (exception != null) {
-                    monoSink.error(exception);
-                    tracingResult.publishFailed(exception);
-                } else {
-                    logger.info("Sent record to kafka: {} (got metadata: {})", outboxRecord, metadata);
-                    monoSink.success(outboxRecord);
-                    tracingResult.publishCompleted();
-                }
-            });
+            OutboxMetrics.Attempt attempt = metrics.startPublish();
+            try {
+                producer.send(producerRecord, (metadata, exception) -> {
+                    attempt.complete(exception == null);
+                    if (exception != null) {
+                        monoSink.error(exception);
+                        tracingResult.publishFailed(exception);
+                    } else {
+                        logger.info("Sent record to kafka: {} (got metadata: {})", outboxRecord, metadata);
+                        monoSink.success(outboxRecord);
+                        tracingResult.publishCompleted();
+                    }
+                });
+            } catch (RuntimeException e) {
+                // send() failed synchronously, so the callback above is never invoked for this record.
+                attempt.complete(false);
+                tracingResult.publishFailed(e);
+                monoSink.error(e);
+            }
         });
     }
 

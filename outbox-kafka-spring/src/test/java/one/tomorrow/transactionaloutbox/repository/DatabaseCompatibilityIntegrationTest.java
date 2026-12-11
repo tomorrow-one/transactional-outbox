@@ -63,8 +63,28 @@ class DatabaseCompatibilityIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(DatabaseDialect.class)
+    void boundsCountAndUsesProcessingOrder(DatabaseDialect dialect) {
+        Fixture f = fixture(dialect);
+        OutboxRecord first = record(new byte[0], null);
+        OutboxRecord second = record(new byte[0], null);
+        f.records.persist(first);
+        f.records.persist(second);
+        f.records.persist(record(new byte[0], null));
+        f.jdbc.update("update outbox_kafka set created = ? where id = ?",
+                java.sql.Timestamp.from(first.getCreated().toInstant().minusSeconds(60)), second.getId());
+        var pending = f.records.getPendingMetrics(2);
+        assertEquals(2, pending.count());
+        assertEquals(first.getCreated().toInstant(), pending.firstCreated());
+        assertEquals(3, f.records.getPendingMetrics(4).count());
+        assertThrows(IllegalArgumentException.class, () -> f.records.getPendingMetrics(0));
+    }
+
+    @ParameterizedTest
+    @EnumSource(DatabaseDialect.class)
     void roundTripsPayloadAndHeadersAndCleansProcessedRecords(DatabaseDialect dialect) {
         Fixture f = fixture(dialect);
+        assertEquals(0, f.records.getPendingMetrics(10000).count());
+        assertNull(f.records.getPendingMetrics(10000).firstCreated());
         byte[] payload = new byte[100_000];
         payload[0] = (byte) 255;
         Map<String, String> headers = Map.of("한글", "value \"quoted\" 🐬");
@@ -73,6 +93,8 @@ class DatabaseCompatibilityIntegrationTest {
         f.records.persist(first);
         f.records.persist(second);
         assertTrue(first.getId() < second.getId());
+        assertEquals(2, f.records.getPendingMetrics(10000).count());
+        assertEquals(first.getCreated().toInstant(), f.records.getPendingMetrics(10000).firstCreated());
         var found = f.records.getUnprocessedRecords(1);
         assertEquals(1, found.size());
         assertEquals(first.getId(), found.get(0).getId());
@@ -83,6 +105,8 @@ class DatabaseCompatibilityIntegrationTest {
         assertNull(f.records.getUnprocessedRecords(2).get(1).getHeaders());
         Instant processed = Instant.now().minusSeconds(60);
         f.records.updateProcessed(first.getId(), processed);
+        assertEquals(1, f.records.getPendingMetrics(10000).count());
+        assertEquals(second.getCreated().toInstant(), f.records.getPendingMetrics(10000).firstCreated());
         assertEquals(second.getId(), f.records.getUnprocessedRecords(10).get(0).getId());
         assertEquals(1, f.records.deleteOutboxRecordByProcessedNotNullAndProcessedIsBefore(Instant.now()));
     }

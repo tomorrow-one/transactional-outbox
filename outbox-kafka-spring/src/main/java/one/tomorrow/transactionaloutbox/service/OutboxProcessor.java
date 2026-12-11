@@ -17,6 +17,9 @@ package one.tomorrow.transactionaloutbox.service;
 
 import lombok.Builder;
 import lombok.Getter;
+import one.tomorrow.transactionaloutbox.metrics.OutboxMetrics;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
+import one.tomorrow.transactionaloutbox.metrics.BacklogSampler;
 import lombok.Value;
 import one.tomorrow.transactionaloutbox.commons.Longs;
 import one.tomorrow.transactionaloutbox.model.OutboxRecord;
@@ -77,9 +80,12 @@ public class OutboxProcessor {
     private final ScheduledExecutorService cleanupExecutor;
     private final byte[] eventSource;
     private final TracingService tracingService;
+    private final OutboxMetrics.ProcessorMetrics metrics;
+    private final BacklogSampler backlogSampler;
     private KafkaProducer<String, byte[]> producer;
     @Getter
-    private boolean active;
+    private volatile boolean active;
+    private volatile boolean closed;
     private Instant lastLockAckquisitionAttempt;
 
     private ScheduledFuture<?> schedule;
@@ -106,6 +112,33 @@ public class OutboxProcessor {
             CleanupSettings cleanupSettings,
             TracingService tracingService,
             AutowireCapableBeanFactory beanFactory) {
+        this(repository, producerFactory, processingInterval, lockTimeout, lockOwnerId, eventSource,
+                cleanupSettings, tracingService, beanFactory, OutboxMetrics.NOOP);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService,
+            AutowireCapableBeanFactory beanFactory, OutboxMetrics metrics) {
+        this(repository, producerFactory, processingInterval, lockTimeout, lockOwnerId, eventSource, cleanupSettings, tracingService, beanFactory, metrics, null);
+    }
+
+    public OutboxProcessor(
+            OutboxRepository repository,
+            KafkaProducerFactory producerFactory,
+            Duration processingInterval,
+            Duration lockTimeout,
+            String lockOwnerId,
+            String eventSource,
+            CleanupSettings cleanupSettings,
+            TracingService tracingService,
+            AutowireCapableBeanFactory beanFactory, OutboxMetrics metrics, BacklogSettings backlogSettings) {
         logger.info("Starting outbox processor with lockOwnerId {}, source {} and processing interval {} ms and producer factory {}",
                 lockOwnerId, eventSource, processingInterval.toMillis(), producerFactory);
         this.repository = repository;
@@ -121,8 +154,22 @@ public class OutboxProcessor {
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
-        tryLockAcquisition();
+        // Bind after every fallible step above: if bean lookup or producer creation throws, no
+        // gauge is left registered for a construction attempt that never produced a working
+        // processor (Micrometer would otherwise keep returning that orphaned gauge on a retry
+        // with the same registry and source).
+        this.metrics = OutboxMetrics.bindSafely(metrics, eventSource);
+        this.backlogSampler = new BacklogSampler(this.metrics, backlogSettings,
+                () -> java.util.concurrent.CompletableFuture.completedFuture(repository.getPendingMetrics(backlogSettings.countLimit())));
 
+        // Must run before the cleanup schedule is set up below: it starts lock acquisition and,
+        // through setActive(), backlog sampling on another thread, and both must only begin
+        // once every field above is assigned. A container @PostConstruct hook would not do
+        // instead, since callers may construct this processor directly, without a Spring context.
+        tryLockAcquisition();
+        // Set up after the initial lock acquisition attempt completes, so cleanup's first run
+        // (initial delay 0) doesn't race that attempt and find active == false, which would
+        // skip cleanup until the next interval.
         cleanupExecutor = cleanupSettings != null ? setupCleanupSchedule(repository, cleanupSettings) : null;
     }
 
@@ -153,7 +200,11 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public void close() {
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        setActive(false);
+        backlogSampler.close();
         logger.info("Stopping OutboxProcessor with lockOwnerId {}.", lockOwnerId);
         if (schedule != null)
             schedule.cancel(false);
@@ -165,15 +216,25 @@ public class OutboxProcessor {
             cleanupExecutor.shutdown();
 
         producer.close();
-        if (active)
-            lockService.releaseLock(lockOwnerId);
+        // Release unconditionally: a transient failure while refreshing the lock may have
+        // flipped active to false already, even though this instance might still own the lock
+        // in the database. releaseLock is scoped to lockOwnerId, so it's a no-op otherwise.
+        lockService.releaseLock(lockOwnerId);
     }
 
     private void tryLockAcquisition() {
+        if (closed) return;
         try {
             boolean originalActive = active;
             logger.debug("{} trying to acquire outbox lock", lockOwnerId);
-            active = lockService.acquireOrRefreshLock(lockOwnerId);
+            boolean acquired = lockService.acquireOrRefreshLock(lockOwnerId);
+            synchronized (this) {
+                if (closed) {
+                    if (acquired) lockService.releaseLock(lockOwnerId);
+                    return;
+                }
+                setActive(acquired);
+            }
             lastLockAckquisitionAttempt = now();
             if (active) {
                 if (originalActive)
@@ -186,12 +247,19 @@ public class OutboxProcessor {
             else
                 scheduleTryLockAcquisition();
         } catch (Exception e) {
+            setActive(false);
             logger.warn("Failed trying lock acquisition or processing the outbox, trying again in {}", lockService.getLockTimeout(), e);
             scheduleTryLockAcquisition();
         }
     }
 
+    private synchronized void setActive(boolean value) {
+        active = value && !closed;
+        backlogSampler.activeChanged(active);
+    }
+
     private void processOutboxWithLock() {
+        if (closed) return;
         if (!active)
             throw new IllegalStateException("processOutbox must only be run when in active state");
 
@@ -205,7 +273,7 @@ public class OutboxProcessor {
             scheduleProcessing();
         } else {
             logger.info("Lock was lost, changing to inactive, now trying to acquire lock in {} ms", lockService.getLockTimeout().toMillis());
-            active = false;
+            setActive(false);
             scheduleTryLockAcquisition();
         }
 
@@ -239,7 +307,9 @@ public class OutboxProcessor {
 
     private Future<RecordMetadata> process(OutboxRecord outboxRecord) {
         TraceOutboxRecordProcessingResult tracingResult = tracingService.traceOutboxRecordProcessing(outboxRecord);
+        OutboxMetrics.Attempt attempt = metrics.startPublish();
         Callback callback = (metadata, exception) -> {
+            attempt.complete(exception == null);
             if (exception != null) {
                 logger.warn("Failed to publish {}", outboxRecord, exception);
                 tracingResult.publishFailed(exception);
@@ -249,7 +319,14 @@ public class OutboxProcessor {
                 tracingResult.publishCompleted();
             }
         };
-        return producer.send(toProducerRecord(outboxRecord, tracingResult.getHeaders()), callback);
+        try {
+            return producer.send(toProducerRecord(outboxRecord, tracingResult.getHeaders()), callback);
+        } catch (RuntimeException e) {
+            // send() failed synchronously, so the callback above is never invoked for this record.
+            attempt.complete(false);
+            tracingResult.publishFailed(e);
+            throw e;
+        }
     }
 
     private static void await(Future<?> future) {

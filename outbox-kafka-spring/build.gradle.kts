@@ -15,9 +15,12 @@ dependencies {
     "protobufSupportImplementation"("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
     implementation("org.slf4j:slf4j-api:$slf4jVersion")
     implementation("jakarta.annotation:jakarta.annotation-api:3.0.0")
-    implementation(project(":commons"))
+    api(project(":commons"))
     implementation(platform("io.micrometer:micrometer-tracing-bom:1.8.0"))
     compileOnly("io.micrometer:micrometer-tracing")
+    implementation(platform("io.micrometer:micrometer-bom:1.17.2"))
+    compileOnly("io.micrometer:micrometer-core")
+    testImplementation("io.micrometer:micrometer-core")
 
     // testing
     testImplementation(testFixtures(project(":commons")))

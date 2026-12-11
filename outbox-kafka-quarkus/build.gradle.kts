@@ -39,6 +39,10 @@ listOf("prod", "test").forEach { launchMode ->
 val quarkusVersion = rootProject.extra["quarkusVersion"]
 
 dependencies {
+    api(project(":commons")) {
+        exclude(group = "org.springframework")
+        exclude(group = "org.apache.kafka", module = "kafka-clients")
+    }
     compileOnly("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
 
     // Quarkus BOM
@@ -52,6 +56,9 @@ dependencies {
     compileOnly("io.quarkus:quarkus-messaging-kafka")
     // Health check dependencies - optional
     compileOnly("io.quarkus:quarkus-smallrye-health")
+    compileOnly("io.micrometer:micrometer-core")
+    testImplementation("io.micrometer:micrometer-core")
+
     // Tracing dependencies - optional
     compileOnly("io.quarkus:quarkus-opentelemetry")
     compileOnly("io.opentelemetry:opentelemetry-api")

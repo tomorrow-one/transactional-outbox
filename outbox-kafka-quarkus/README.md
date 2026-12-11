@@ -9,6 +9,7 @@ This module provides a Quarkus extension for the [Transactional Outbox Pattern](
 - **JPA/Hibernate ORM integration**: Works seamlessly with Quarkus Hibernate ORM
 - **Configuration via application.properties**: All settings configurable through standard Quarkus configuration
 - **OpenTelemetry tracing support**: Automatic tracing integration when `quarkus-opentelemetry` is present
+- **Micrometer metrics support**: Publish metrics when `quarkus-micrometer` is present, optional backlog metrics
 - **Health checks**: Health checks ensure that the outbox is processed properly
 - **Test support**: The extension supports in-memory testing using Quarkus's SmallRye in-memory connectors
 
@@ -39,6 +40,7 @@ The extension requires the following Quarkus capabilities to be present:
 
 Optional dependencies:
 - `quarkus-opentelemetry` - For distributed tracing support
+- `quarkus-micrometer` (with a registry such as `quarkus-micrometer-registry-prometheus`) - For metrics support
 
 ## Database Setup
 
@@ -89,6 +91,9 @@ one.tomorrow.transactional-outbox.event-source=my-service
 # Optional: Automatic cleanup configuration
 one.tomorrow.transactional-outbox.cleanup.interval=PT1H
 one.tomorrow.transactional-outbox.cleanup.retention=P30D
+
+# Optional: Backlog metrics (requires quarkus-micrometer)
+one.tomorrow.transactional-outbox.metrics.backlog.interval=PT10S
 ```
 
 ### Configuration Properties
@@ -102,6 +107,8 @@ one.tomorrow.transactional-outbox.cleanup.retention=P30D
 | `one.tomorrow.transactional-outbox.event-source` | *required* | Source identifier used in the `x-source` header of published messages |
 | `one.tomorrow.transactional-outbox.cleanup.interval` | *(disabled)* | Interval for automatic cleanup of processed records |
 | `one.tomorrow.transactional-outbox.cleanup.retention` | *(disabled)* | How long to keep processed records before deletion |
+| `one.tomorrow.transactional-outbox.metrics.backlog.interval` | *(disabled)* | Interval for sampling the backlog (pending count and age of the oldest pending record); only the lock holder queries the database |
+| `one.tomorrow.transactional-outbox.metrics.backlog.count-limit` | `10000` | Upper bound for the pending count query, to bound its cost; a value at the limit means at least this many pending records (see [Backlog sampling](../README.md#backlog-sampling)) |
 
 **Important Notes:**
 - `lock-owner-id` must be unique per instance for proper distributed locking
@@ -192,6 +199,16 @@ When `quarkus-opentelemetry` is present, the extension automatically:
 - Links outbox storage and message publishing in traces
 
 No additional configuration is required - tracing works out of the box with your existing OpenTelemetry setup.
+
+## Metrics Integration
+
+When `quarkus-micrometer` is present, the extension automatically records publish timers/failures and
+whether the processor holds the lock (`outbox.processor.active`). This doesn't query the database.
+Backlog metrics (`outbox.pending`, `outbox.oldest.pending.age`) query the database and are only enabled
+if `one.tomorrow.transactional-outbox.metrics.backlog.interval` is configured.
+
+See the [main README](../README.md#metrics-optional) for the meters, recommended Prometheus queries
+and how to use a custom `OutboxMetrics` implementation.
 
 ## Health Checks
 

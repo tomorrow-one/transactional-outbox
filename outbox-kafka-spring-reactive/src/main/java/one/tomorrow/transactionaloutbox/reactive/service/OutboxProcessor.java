@@ -85,7 +85,8 @@ public class OutboxProcessor {
     private final TracingService tracingService;
     private final OutboxMetrics.ProcessorMetrics metrics;
     private final BacklogSampler backlogSampler;
-    private KafkaProducer<String, byte[]> producer;
+    private volatile KafkaProducer<String, byte[]> producer;
+    private boolean recreatingProducer; // guarded by this
     @Getter
     private volatile boolean active;
     private volatile boolean closed;
@@ -169,7 +170,7 @@ public class OutboxProcessor {
         this.batchSize = batchSize;
         this.tracingService = tracingService == null ? new NoopTracingService() : tracingService;
         this.producerFactory = producerFactory;
-        createProducer(producerFactory);
+        producer = createProducer(producerFactory);
 
         executor = Executors.newSingleThreadScheduledExecutor();
 
@@ -206,14 +207,16 @@ public class OutboxProcessor {
         return this;
     }
 
-    private void createProducer(KafkaProducerFactory producerFactory) {
-        producer = producerFactory.createKafkaProducer();
-        producerCreatedListeners.forEach(listener -> listener.accept(producer));
+    private KafkaProducer<String, byte[]> createProducer(KafkaProducerFactory producerFactory) {
+        KafkaProducer<String, byte[]> createdProducer = producerFactory.createKafkaProducer();
+        producerCreatedListeners.forEach(listener -> listener.accept(createdProducer));
+        return createdProducer;
     }
 
-    private void closeProducer() {
-        producerClosedListeners.forEach(listener -> listener.accept(producer));
-        producer.close(Duration.ZERO);
+    private void closeProducer(KafkaProducer<String, byte[]> producerToClose) {
+        if (producerToClose == null) return;
+        producerClosedListeners.forEach(listener -> listener.accept(producerToClose));
+        producerToClose.close(Duration.ZERO);
     }
 
     private ScheduledExecutorService setupCleanupSchedule(OutboxRepository repository, CleanupSettings cleanupSettings) {
@@ -243,10 +246,17 @@ public class OutboxProcessor {
     }
 
     @PreDestroy
-    public synchronized void close() {
-        if (closed) return;
-        closed = true;
-        setActive(false);
+    public void close() {
+        KafkaProducer<String, byte[]> producerToClose;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            active = false;
+            // An in-flight recreation owns the old producer and will close either it or
+            // the replacement after observing the closed state.
+            producerToClose = recreatingProducer ? null : producer;
+        }
+        backlogSampler.activeChanged(false);
         backlogSampler.close();
         logger.info("Stopping OutboxProcessor.");
         if (schedule != null)
@@ -258,7 +268,7 @@ public class OutboxProcessor {
         if (cleanupExecutor != null)
             cleanupExecutor.shutdown();
 
-        closeProducer();
+        closeProducer(producerToClose);
         lockService.releaseLock(lockOwnerId).subscribe();
     }
 
@@ -338,15 +348,51 @@ public class OutboxProcessor {
                 }).subscribe();
     }
 
-    /** Synchronized with {@link #close()}, so that no producer is created that would never be closed. */
-    private synchronized void recreateProducer(Throwable cause) {
-        if (closed) {
-            logger.debug("Not recreating producer for lockOwnerId {}, processor is closed: {}", lockOwnerId, cause.toString());
-            return;
+    /**
+     * Coordinate producer ownership with {@link #close()} without holding the processor monitor
+     * while Kafka closes a producer. Closing can wait for callbacks which may enter this method.
+     */
+    private void recreateProducer(Throwable cause) {
+        KafkaProducer<String, byte[]> producerToClose;
+        synchronized (this) {
+            if (closed) {
+                logger.debug("Not recreating producer for lockOwnerId {}, processor is closed: {}", lockOwnerId, cause.toString());
+                return;
+            }
+            if (recreatingProducer) {
+                logger.debug("Not recreating producer for lockOwnerId {}, recreation is already in progress", lockOwnerId);
+                return;
+            }
+            recreatingProducer = true;
+            producerToClose = producer;
         }
-        logger.warn("Recreating producer, due to failure while processing outbox.", cause);
-        closeProducer();
-        createProducer(producerFactory);
+
+        KafkaProducer<String, byte[]> replacement = null;
+        boolean recreationFinalized = false;
+        try {
+            logger.warn("Recreating producer, due to failure while processing outbox.", cause);
+            closeProducer(producerToClose);
+            if (!closed) replacement = createProducer(producerFactory);
+
+            synchronized (this) {
+                if (!closed && replacement != null) {
+                    producer = replacement;
+                    replacement = null;
+                }
+                recreatingProducer = false;
+                recreationFinalized = true;
+            }
+        } finally {
+            if (!recreationFinalized) {
+                synchronized (this) {
+                    recreatingProducer = false;
+                }
+            }
+        }
+
+        // Shutdown may have won while the replacement was being created. It was never
+        // installed, so this thread remains responsible for closing it.
+        closeProducer(replacement);
     }
 
     private Mono<List<OutboxRecord>> processOutbox() {

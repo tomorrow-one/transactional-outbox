@@ -108,7 +108,7 @@ one.tomorrow.transactional-outbox.metrics.backlog.interval=PT10S
 | `one.tomorrow.transactional-outbox.cleanup.interval` | *(disabled)* | Interval for automatic cleanup of processed records |
 | `one.tomorrow.transactional-outbox.cleanup.retention` | *(disabled)* | How long to keep processed records before deletion |
 | `one.tomorrow.transactional-outbox.metrics.backlog.interval` | *(disabled)* | Interval for sampling the backlog (pending count and age of the oldest pending record); only the lock holder queries the database |
-| `one.tomorrow.transactional-outbox.metrics.backlog.count-limit` | `10000` | Upper bound for the pending count query; a value at the limit means at least this many pending records |
+| `one.tomorrow.transactional-outbox.metrics.backlog.count-limit` | `10000` | Upper bound for the pending count query, to bound its cost; a value at the limit means at least this many pending records (see [Backlog sampling](../README.md#backlog-sampling)) |
 
 **Important Notes:**
 - `lock-owner-id` must be unique per instance for proper distributed locking

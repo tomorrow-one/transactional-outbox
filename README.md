@@ -368,7 +368,7 @@ an optional compile-time dependency; the application supplies its registry and e
 
 | Meter | Meaning |
 |-------|---------|
-| `outbox.pending` | Unprocessed records up to the configured count limit; a value at the limit means at least that many records |
+| `outbox.pending` | Unprocessed records, counted up to the backlog count limit (default 10,000, see [Backlog sampling](#backlog-sampling)); a value at the limit means at least that many records |
 | `outbox.oldest.pending.age` | Age in seconds of the first unprocessed record in ID order; zero for an empty outbox |
 | `outbox.processor.active` | 1 if this processor believes it holds the processing lock, otherwise 0 |
 | `outbox.publish.duration` | Timer with `outcome=success` or `outcome=failure`; its count is the number of publishing attempts |
@@ -388,8 +388,12 @@ Micrometer is on the classpath. Without a `MeterRegistry`, the adapter uses no-o
 Existing constructors without `OutboxMetrics` retain their no-op behavior. Passing the injected
 metrics bean enables publish timers and the active gauge without database polling.
 
-Backlog sampling is opt-in. Pass `BacklogSettings` to enable it. The default count limit is
-10,000; the two-argument constructor accepts a custom positive limit.
+#### Backlog sampling
+
+The backlog gauges (`outbox.pending`, `outbox.oldest.pending.age`) are sampled by querying the
+database, therefore backlog sampling is opt-in. For Spring JDBC and Spring Reactive, pass
+`BacklogSettings` to enable it: `new BacklogSettings(interval)` uses the default count limit of
+10,000, `new BacklogSettings(interval, countLimit)` accepts a custom positive limit.
 
 ```java
 import one.tomorrow.transactionaloutbox.metrics.BacklogSettings;
@@ -418,6 +422,12 @@ sampling, configure:
 one.tomorrow.transactional-outbox.metrics.backlog.interval=PT10S
 one.tomorrow.transactional-outbox.metrics.backlog.count-limit=10000
 ```
+
+The count limit bounds the cost of the pending count query. Counting unprocessed records takes
+time proportional to their number, so an unbounded count gets expensive exactly when a backlog
+builds up. The query therefore counts at most `countLimit` records. If `outbox.pending` equals the
+limit, at least that many records are pending, possibly many more. Choose a limit above the
+thresholds you alert on. The oldest pending age is not affected by the limit.
 
 Only the active lock holder samples the backlog. It registers backlog gauges on lock acquisition
 and removes them when it observes lock loss. Inactive replicas expose no backlog series, so they

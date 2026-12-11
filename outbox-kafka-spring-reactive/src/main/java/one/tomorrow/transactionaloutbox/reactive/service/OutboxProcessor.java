@@ -316,9 +316,7 @@ public class OutboxProcessor {
         lockService.runWithLock(lockOwnerId, Mono.defer(() ->
                 processOutbox()
                         .onErrorResume(e -> {
-                            logger.warn("Recreating producer, due to failure while processing outbox.", e);
-                            closeProducer();
-                            createProducer(producerFactory);
+                            recreateProducer(e);
                             return Mono.empty();
                         })
                         .then()
@@ -338,6 +336,17 @@ public class OutboxProcessor {
                         scheduleTryLockAcquisition();
                     }
                 }).subscribe();
+    }
+
+    /** Synchronized with {@link #close()}, so that no producer is created that would never be closed. */
+    private synchronized void recreateProducer(Throwable cause) {
+        if (closed) {
+            logger.debug("Not recreating producer for lockOwnerId {}, processor is closed: {}", lockOwnerId, cause.toString());
+            return;
+        }
+        logger.warn("Recreating producer, due to failure while processing outbox.", cause);
+        closeProducer();
+        createProducer(producerFactory);
     }
 
     private Mono<List<OutboxRecord>> processOutbox() {

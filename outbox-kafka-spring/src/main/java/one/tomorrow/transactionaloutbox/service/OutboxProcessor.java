@@ -286,15 +286,24 @@ public class OutboxProcessor {
                 try {
                     processOutbox();
                 } catch (Throwable e) {
-                    logger.warn("Recreating producer, due to failure while processing outbox.", e);
-                    producer.close();
-                    producer = producerFactory.createKafkaProducer();
+                    recreateProducer(e);
                 }
             });
         } catch (Exception e) {
             logger.warn("Caught exception when trying to run with lock.", e);
         }
         return couldRunWithLock;
+    }
+
+    /** Synchronized with {@link #close()}, so that no producer is created that would never be closed. */
+    private synchronized void recreateProducer(Throwable cause) {
+        if (closed) {
+            logger.debug("Not recreating producer for lockOwnerId {}, processor is closed: {}", lockOwnerId, cause.toString());
+            return;
+        }
+        logger.warn("Recreating producer, due to failure while processing outbox.", cause);
+        producer.close();
+        producer = producerFactory.createKafkaProducer();
     }
 
     void processOutbox() {

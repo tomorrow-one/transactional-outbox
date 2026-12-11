@@ -45,6 +45,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc:4.2.0") {
         exclude(group = "org.springframework.boot", module = "spring-boot-starter-logging")
     }
+    testImplementation("org.mockito:mockito-core:5.24.0")
     testImplementation("io.projectreactor:reactor-test:3.9.0")
 
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

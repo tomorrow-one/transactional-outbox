@@ -33,8 +33,8 @@ class BacklogSamplerTest {
         var metrics = new RecordingMetrics();
         var queries = new AtomicInteger();
         try (var disabled = new BacklogSampler(metrics, null, () -> { queries.incrementAndGet(); return null; });
-             var noop = new BacklogSampler(OutboxMetrics.NOOP_PROCESSOR, settings, () -> { queries.incrementAndGet(); return null; });
-             var inactive = new BacklogSampler(metrics, settings, () -> { queries.incrementAndGet(); return null; })) {
+                var noop = new BacklogSampler(OutboxMetrics.NOOP_PROCESSOR, settings, () -> { queries.incrementAndGet(); return null; });
+                var inactive = new BacklogSampler(metrics, settings, () -> { queries.incrementAndGet(); return null; })) {
             disabled.activeChanged(true);
             noop.activeChanged(true);
             inactive.activeChanged(false);
@@ -111,7 +111,7 @@ class BacklogSamplerTest {
         try (var a = new BacklogSampler(first, settings, () -> {
                     firstQueries.incrementAndGet(); return CompletableFuture.completedFuture(new OutboxMetrics.Pending(0, null));
                 });
-             var b = new BacklogSampler(second, settings, () -> {
+                var b = new BacklogSampler(second, settings, () -> {
                     secondQueries.incrementAndGet(); return CompletableFuture.completedFuture(new OutboxMetrics.Pending(0, null));
                 })) {
             a.activeChanged(true);

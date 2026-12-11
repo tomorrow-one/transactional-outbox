@@ -5,6 +5,9 @@ plugins {
 val quarkusVersion = rootProject.extra["quarkusVersion"]
 
 dependencies {
+    // Override Jackson 2.22.1 brought in by strimzi-test-container via quarkus-kafka-client-deployment.
+    // Jackson 2.22.3 fixes GHSA-p6pp-m3f8-5c89 and GHSA-7hhh-6rmp-j9qf.
+    implementation(platform("com.fasterxml.jackson:jackson-bom:2.22.3"))
     implementation(platform("io.quarkus:quarkus-bom:$quarkusVersion"))
     implementation("io.quarkus:quarkus-core-deployment")
     implementation(project(":outbox-kafka-quarkus"))

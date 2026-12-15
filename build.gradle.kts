@@ -16,14 +16,14 @@ plugins {
     id("maven-publish")
     id("org.jreleaser") version "1.27.0"
     id("jacoco")
-    id("io.quarkus.extension") version "4.0.1" apply false
+    id("io.quarkus.extension") version "4.0.2" apply false
     id("io.quarkus") version "4.0.2" apply false
 }
 
 group = "one.tomorrow.transactional-outbox"
 
 extra["protobufVersion"] = "3.25.5"
-extra["quarkusVersion"] = "4.0.1"
+extra["quarkusVersion"] = "4.0.2"
 
 // disable JReleaser on root level
 jreleaser {

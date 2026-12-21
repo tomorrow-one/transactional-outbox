@@ -42,7 +42,7 @@ dependencies {
     // testing
     testImplementation(testFixtures(project(":commons")))
     testImplementation("com.google.protobuf:protobuf-java:${rootProject.extra["protobufVersion"]}")
-    testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc:4.2.0") {
+    testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc:4.2.1") {
         exclude(group = "org.springframework.boot", module = "spring-boot-starter-logging")
     }
     testImplementation("org.mockito:mockito-core:5.25.0")
